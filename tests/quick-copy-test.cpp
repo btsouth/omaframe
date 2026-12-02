@@ -235,13 +235,17 @@ private slots:
     // The chooser's remembered finish is untouched.
     QCOMPARE(QSettings().value("style").toInt(), 3);
     studio.leaveQuickMode();
-    QCOMPARE(studio.style(), 3);
     if (autoSave) {
       QVERIFY(QFileInfo::exists(studio.savedPath()));
       QCOMPARE(QImage(studio.savedPath()).size(), copied.size());
       QCOMPARE(contents(clipboard()), contents(studio.savedPath()));
     } else
       QVERIFY(!QDir(temp.filePath("output")).exists());
+    // Raw stays with this screenshot. The next one starts from the
+    // remembered finish.
+    QCOMPARE(studio.style(), 8);
+    studio.closeImage();
+    QCOMPARE(studio.style(), 3);
   }
   void chooserOverridesApplyToOneCapture() {
     ImageStore store;
@@ -373,6 +377,7 @@ private slots:
     QVERIFY(!QImage(clipboard()).isNull());
     QCOMPARE(studio.style(), 8);
     studio.leaveQuickMode();
+    studio.closeImage();
     QCOMPARE(studio.style(), 0); // The remembered default, not Raw.
   }
   void directCaptureReopensWithItsFinish() {
@@ -423,15 +428,27 @@ private slots:
     studio.closeImage();
     QVERIFY(studio.reopen(snapshot));
     QCOMPARE(studio.style(), 8);
-    // Closing the editor again: the next screenshot starts from the
-    // remembered finish, not from Raw.
+    studio.marks()->edit("box", .1, .1, .4, .4);
+    // Closing the editor again. While the screenshot stays open, back in the
+    // studio for example, it keeps its own finish.
     studio.dismissQuick();
     studio.leaveQuickMode();
-    QCOMPARE(studio.style(), 3);
-    QCOMPARE(QSettings().value("style").toInt(), 3);
+    QCOMPARE(studio.style(), 8);
+    // The next screenshot starts from the remembered finish, not from Raw.
     studio.closeImage();
+    QCOMPARE(studio.style(), 3);
     studio.setPadding(studio.padding() > .1 ? .05 : .15);
     QCOMPARE(QSettings().value("style").toInt(), 3);
+    // Its draft kept Raw, and resuming the draft does not make Raw the
+    // remembered finish either.
+    QCOMPARE(studio.drafts().size(), 1);
+    studio.resumeDraft(studio.drafts().first().toMap().value("id").toString());
+    QCOMPARE(studio.marks()->edits().size(), 1);
+    QCOMPARE(studio.style(), 8);
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    studio.closeImage();
+    QCOMPARE(studio.style(), 3);
   }
   void closingTheQuickEditorKeepsMarksAsADraft() {
     ImageStore store;

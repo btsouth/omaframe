@@ -275,7 +275,6 @@ public:
     cancelPendingAccept();
     m_chooserOverride = CaptureRequest::ChooserOverride::Default;
     m_direct = false;
-    restoreRememberedStyle();
     m_quickMode = false;
     m_recordingSelection = false;
     m_scrollSelection = false;
@@ -408,8 +407,9 @@ private:
   void selected();
   /** The finish last picked by hand, which new screenshots start from. */
   int rememberedStyle() const;
-  /** Back to the remembered finish after a screenshot used its own: Raw for
-   *  a direct one, or the finish a reopened one was taken with. */
+  /** Back to the remembered finish once a screenshot that used its own is
+   *  closed or replaced: Raw for a direct one, or the finish a reopened one
+   *  or a draft was made with. While it stays open it keeps that finish. */
   void restoreRememberedStyle();
   /** A direct screenshot that could not be saved or copied shows the chooser
    *  once, with its error and retry. */

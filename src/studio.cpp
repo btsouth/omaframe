@@ -500,6 +500,9 @@ bool Studio::loadImage(QImage image, QString name, bool demo) {
     return false;
   if (!saveDraftNow())
     return false;
+  // The image being replaced has its draft; the next starts from the
+  // remembered finish.
+  restoreRememberedStyle();
   image.setDevicePixelRatio(1);
   m_original = std::move(image);
   m_workingSize = m_original.size();
@@ -526,6 +529,7 @@ void Studio::closeImage() {
     return;
   if (!saveDraftNow())
     return;
+  restoreRememberedStyle();
   ++m_generation;
   m_original = {};
   m_workingSize = {};
@@ -766,6 +770,8 @@ void Studio::resumeDraft(const QString &id) {
   m_marks.restore(m_original, std::move(edits),
                   document.value("selected").toInt(-1));
   m_options.style = std::clamp(document.value("style").toInt(), 0, 8);
+  // The draft's own finish: resuming it does not change the remembered one.
+  m_borrowedStyle = m_options.style != rememberedStyle();
   m_options.padding = std::clamp(document.value("padding").toDouble(0.05), 0.02, 0.22);
   m_options.aspect = std::clamp(document.value("aspect").toInt(), 0, 4);
   m_name = document.value("name").toString("Screenshot");
@@ -1416,19 +1422,8 @@ int Studio::rememberedStyle() const {
   return std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
 }
 void Studio::restoreRememberedStyle() {
-  if (!std::exchange(m_borrowedStyle, false) ||
-      m_options.style == rememberedStyle())
-    return;
-  // Its draft keeps the finish it had, not the one restored here.
-  if (!m_original.isNull())
-    saveDraftNow();
-  m_options.style = rememberedStyle();
-  // An image that stays open, back in the studio, shows the style it now has.
-  // One that is closed straight away is gone before this runs.
-  QTimer::singleShot(0, this, [this] {
-    if (!m_original.isNull() && !m_busy)
-      scheduleRender();
-  });
+  if (std::exchange(m_borrowedStyle, false))
+    m_options.style = rememberedStyle();
 }
 void Studio::showChooserIfDirectFailed() {
   if (!m_direct || (m_quickState != "failed" && m_quickState != "copy-failed"))
