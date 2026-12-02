@@ -406,14 +406,17 @@ private:
   /** A screenshot is selected: finish it directly, in Raw, or show the
    *  chooser. */
   void selected();
-  /** Back to the remembered finish after a direct screenshot used Raw. */
+  /** The finish last picked by hand, which new screenshots start from. */
+  int rememberedStyle() const;
+  /** Back to the remembered finish after a screenshot used its own: Raw for
+   *  a direct one, or the finish a reopened one was taken with. */
   void restoreRememberedStyle();
   /** A direct screenshot that could not be saved or copied shows the chooser
    *  once, with its error and retry. */
   void showChooserIfDirectFailed();
   CaptureRequest::ChooserOverride m_chooserOverride =
       CaptureRequest::ChooserOverride::Default;
-  bool m_direct = false, m_directRaw = false;
+  bool m_direct = false, m_borrowedStyle = false;
   /** False when the current draft could not be saved first. */
   bool loadImage(QImage image, QString name, bool demo);
   void scheduleRender();

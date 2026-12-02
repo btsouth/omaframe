@@ -302,7 +302,9 @@ QString Studio::recoveryAction() const {
 }
 void Studio::persistOptions() {
   QSettings s;
-  s.setValue("style", m_options.style);
+  // A borrowed style belongs to one screenshot, not to the remembered finish.
+  if (!m_borrowedStyle)
+    s.setValue("style", m_options.style);
   s.setValue("padding", m_options.padding);
   s.setValue("paddingVersion", 2);
   s.setValue("aspect", m_options.aspect);
@@ -320,6 +322,8 @@ void Studio::setStyle(int value) {
       value == style() || value < 0 || value > 8)
     return;
   m_options.style = value;
+  // A finish picked by hand is the one to remember.
+  m_borrowedStyle = false;
   invalidateSaved();
   persistOptions();
   scheduleRender();
@@ -1404,14 +1408,27 @@ void Studio::selected() {
   // so it is not persisted.
   constexpr int raw = 8;
   m_options.style = raw;
-  m_directRaw = true;
+  m_borrowedStyle = true;
   emit changed();
   chooseFinish(raw);
 }
+int Studio::rememberedStyle() const {
+  return std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
+}
 void Studio::restoreRememberedStyle() {
-  if (!std::exchange(m_directRaw, false))
+  if (!std::exchange(m_borrowedStyle, false) ||
+      m_options.style == rememberedStyle())
     return;
-  m_options.style = std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
+  // Its draft keeps the finish it had, not the one restored here.
+  if (!m_original.isNull())
+    saveDraftNow();
+  m_options.style = rememberedStyle();
+  // An image that stays open, back in the studio, shows the style it now has.
+  // One that is closed straight away is gone before this runs.
+  QTimer::singleShot(0, this, [this] {
+    if (!m_original.isNull() && !m_busy)
+      scheduleRender();
+  });
 }
 void Studio::showChooserIfDirectFailed() {
   if (!m_direct || (m_quickState != "failed" && m_quickState != "copy-failed"))
@@ -1617,6 +1634,7 @@ bool Studio::reopen(const Snapshot &snapshot) {
   m_marks.restore(m_original, snapshot.edits, -1);
   // Its own finish, for this screenshot only: the remembered one stays.
   m_options = snapshot.options;
+  m_borrowedStyle = m_options.style != rememberedStyle();
   m_captureMonitor = snapshot.monitor;
   m_sourceMonitor = snapshot.sourceMonitor;
   m_sourceArea = snapshot.sourceArea;

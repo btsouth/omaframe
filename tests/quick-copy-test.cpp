@@ -396,12 +396,42 @@ private slots:
     QCOMPARE(studio.quickState(), QString("editing"));
     QCOMPARE(studio.style(), 8); // Its own finish, Raw.
     QCOMPARE(studio.sourceSize(), snapshot.original.size());
-    // Its finish can still be changed, and Pin is available.
+    // Raw is this screenshot's alone: saving another option does not make
+    // it the remembered finish.
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    // Its finish can still be changed, and Pin is available. A finish picked
+    // by hand is remembered.
     studio.setStyle(5);
     QCOMPARE(studio.style(), 5);
+    QCOMPARE(QSettings().value("style").toInt(), 5);
     QSignalSpy pinned(&studio, &Studio::pinRequested);
     studio.pin();
     QTRY_COMPARE_WITH_TIMEOUT(pinned.count(), 1, 15000);
+  }
+  void reopenedDirectCaptureLeavesTheRememberedFinish() {
+    ImageStore store;
+    Studio studio(&store, false);
+    studio.setAutoSaveScreenshots(false);
+    studio.setSkipChooser(true);
+    studio.setStyle(3);
+    QSignalSpy dismissed(&studio, &Studio::dismissRequested);
+    select(studio);
+    QTRY_COMPARE_WITH_TIMEOUT(dismissed.count(), 1, 15000);
+    const Studio::Snapshot snapshot = studio.snapshot();
+    studio.leaveQuickMode();
+    studio.closeImage();
+    QVERIFY(studio.reopen(snapshot));
+    QCOMPARE(studio.style(), 8);
+    // Closing the editor again: the next screenshot starts from the
+    // remembered finish, not from Raw.
+    studio.dismissQuick();
+    studio.leaveQuickMode();
+    QCOMPARE(studio.style(), 3);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    studio.closeImage();
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
   }
   void finishedScreenshotReopensWithItsMarks() {
     ImageStore store;
