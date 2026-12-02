@@ -433,6 +433,25 @@ private slots:
     studio.setPadding(studio.padding() > .1 ? .05 : .15);
     QCOMPARE(QSettings().value("style").toInt(), 3);
   }
+  void closingTheQuickEditorKeepsMarksAsADraft() {
+    ImageStore store;
+    Studio studio(&store, false);
+    prepare(studio);
+    studio.openEditor();
+    studio.marks()->edit("box", .1, .1, .4, .4);
+    // What Esc does once nothing is left to cancel in the quick editor.
+    QSignalSpy dismissed(&studio, &Studio::dismissRequested);
+    studio.dismissQuick();
+    QCOMPARE(dismissed.count(), 1);
+    studio.leaveQuickMode();
+    studio.closeImage();
+    QVERIFY(!studio.hasImage());
+    QCOMPARE(studio.drafts().size(), 1);
+    QVERIFY(!QFileInfo::exists(clipboard()));
+    studio.resumeDraft(studio.drafts().first().toMap().value("id").toString());
+    QCOMPARE(studio.marks()->edits().size(), 1);
+    QCOMPARE(studio.marks()->edits().first().type, QString("box"));
+  }
   void finishedScreenshotReopensWithItsMarks() {
     ImageStore store;
     Studio studio(&store, false);

@@ -19,6 +19,16 @@ Screenshots can now skip the finish chooser.
   chooser for one screenshot and `omaframe --capture --chooser` always shows
   it, whatever the setting. They work with no option, `--screen`, `--repeat`
   and `--delay`, and a running Omaframe honors them.
+- **Esc closes the floating editor.** In the editor that opens from the
+  finish chooser or from a screenshot's notification, Esc still finishes
+  text, cancels a drag, clears the selection and resets the tool first. With
+  nothing left to cancel it now closes the screenshot instead of going back
+  to the finish chooser. Nothing is copied, and marks you made are kept as a
+  draft in History. Press F to go to the finishes; F works in the full
+  editor too.
+- **Fixed:** a key bound to Omaframe through a quoted path, such as
+  `'/opt/bin/omaframe' --record`, was shown in Settings as the screenshot
+  key.
 
 Update through `omarchy update` or `sudo pacman -Syu`, then reopen Omaframe.
 Existing captures, settings and drafts are preserved.
