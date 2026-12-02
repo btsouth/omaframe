@@ -37,10 +37,9 @@ Screenshots can now skip the finish chooser.
 The package is built against Omarchy stable. It was installed fresh and as an
 upgrade from 0.11.2 on the stable, rc and edge channels, and used in isolated
 Omarchy desktops on stable (Hyprland 0.56.2, Qt 6.12.0) and edge
-(Hyprland 0.57.2, Qt 6.12.1): a direct screenshot, the chooser, the editor,
-F and Esc. CI ran the nineteen headless suites on both Omarchy stable and
-current Arch. Clicking the notification of a direct screenshot is covered by
-tests, not by a run on a real desktop.
+(Hyprland 0.57.2, Qt 6.12.1): a direct screenshot, opening it again from its
+notification, the chooser, the editor, F and Esc. CI ran the nineteen
+headless suites on both Omarchy stable and current Arch.
 
 Update through `omarchy update` or `sudo pacman -Syu`, then reopen Omaframe.
 Existing captures, settings and drafts are preserved.
