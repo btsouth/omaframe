@@ -917,40 +917,6 @@ private slots:
     QCOMPARE(bindings.readAll(), taken);
     bindings.close();
   }
-  void skipChooserSettingLeavesBindingsAlone() {
-    QTemporaryDir config;
-    QVERIFY(config.isValid());
-    const bool hadPrevious = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
-    const QByteArray previous = qgetenv("XDG_CONFIG_HOME");
-    const auto restore = qScopeGuard([&] {
-      if (hadPrevious) qputenv("XDG_CONFIG_HOME", previous);
-      else qunsetenv("XDG_CONFIG_HOME");
-    });
-    qputenv("XDG_CONFIG_HOME", QFile::encodeName(config.path()));
-    const QString hypr = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/hypr";
-    QVERIFY(hypr.startsWith(config.path()));
-    QVERIFY(QDir().mkpath(hypr));
-    const QByteArray user = "o.bind('PRINT', 'Screenshot with Omaframe', 'omaframe --capture')\n";
-    QFile bindings(hypr + "/bindings.lua");
-    QVERIFY(bindings.open(QIODevice::WriteOnly));
-    bindings.write(user);
-    bindings.close();
-    const QDateTime modified = QFileInfo(bindings).lastModified();
-    {
-      ImageStore store;
-      Studio studio(&store, false);
-      studio.setSkipChooser(true);
-      QVERIFY(studio.skipChooser());
-      studio.setSkipChooser(false);
-      QVERIFY(!studio.skipChooser());
-      studio.setSkipChooser(true);
-    }
-    QCOMPARE(QDir(hypr).entryList(QDir::Files), QStringList{"bindings.lua"});
-    QVERIFY(bindings.open(QIODevice::ReadOnly));
-    QCOMPARE(bindings.readAll(), user);
-    bindings.close();
-    QCOMPARE(QFileInfo(bindings).lastModified(), modified);
-  }
   void selectionDelayRules() {
     AudioLevels audioLevels;
     QQmlEngine engine;

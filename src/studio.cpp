@@ -302,7 +302,9 @@ QString Studio::recoveryAction() const {
 }
 void Studio::persistOptions() {
   QSettings s;
-  s.setValue("style", m_options.style);
+  // A borrowed style belongs to one screenshot, not to the remembered finish.
+  if (!m_borrowedStyle)
+    s.setValue("style", m_options.style);
   s.setValue("padding", m_options.padding);
   s.setValue("paddingVersion", 2);
   s.setValue("aspect", m_options.aspect);
@@ -320,6 +322,8 @@ void Studio::setStyle(int value) {
       value == style() || value < 0 || value > 8)
     return;
   m_options.style = value;
+  // A finish picked by hand is the one to remember.
+  m_borrowedStyle = false;
   invalidateSaved();
   persistOptions();
   scheduleRender();
@@ -496,6 +500,9 @@ bool Studio::loadImage(QImage image, QString name, bool demo) {
     return false;
   if (!saveDraftNow())
     return false;
+  // The image being replaced has its draft; the next starts from the
+  // remembered finish.
+  restoreRememberedStyle();
   image.setDevicePixelRatio(1);
   m_original = std::move(image);
   m_workingSize = m_original.size();
@@ -522,6 +529,7 @@ void Studio::closeImage() {
     return;
   if (!saveDraftNow())
     return;
+  restoreRememberedStyle();
   ++m_generation;
   m_original = {};
   m_workingSize = {};
@@ -762,6 +770,8 @@ void Studio::resumeDraft(const QString &id) {
   m_marks.restore(m_original, std::move(edits),
                   document.value("selected").toInt(-1));
   m_options.style = std::clamp(document.value("style").toInt(), 0, 8);
+  // The draft's own finish: resuming it does not change the remembered one.
+  m_borrowedStyle = m_options.style != rememberedStyle();
   m_options.padding = std::clamp(document.value("padding").toDouble(0.05), 0.02, 0.22);
   m_options.aspect = std::clamp(document.value("aspect").toInt(), 0, 4);
   m_name = document.value("name").toString("Screenshot");
@@ -1404,14 +1414,16 @@ void Studio::selected() {
   // so it is not persisted.
   constexpr int raw = 8;
   m_options.style = raw;
-  m_directRaw = true;
+  m_borrowedStyle = true;
   emit changed();
   chooseFinish(raw);
 }
+int Studio::rememberedStyle() const {
+  return std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
+}
 void Studio::restoreRememberedStyle() {
-  if (!std::exchange(m_directRaw, false))
-    return;
-  m_options.style = std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
+  if (std::exchange(m_borrowedStyle, false))
+    m_options.style = rememberedStyle();
 }
 void Studio::showChooserIfDirectFailed() {
   if (!m_direct || (m_quickState != "failed" && m_quickState != "copy-failed"))
@@ -1617,6 +1629,7 @@ bool Studio::reopen(const Snapshot &snapshot) {
   m_marks.restore(m_original, snapshot.edits, -1);
   // Its own finish, for this screenshot only: the remembered one stays.
   m_options = snapshot.options;
+  m_borrowedStyle = m_options.style != rememberedStyle();
   m_captureMonitor = snapshot.monitor;
   m_sourceMonitor = snapshot.sourceMonitor;
   m_sourceArea = snapshot.sourceArea;

@@ -39,6 +39,8 @@ Version 0.11.1 starts again on Omarchy stable and rc
 ([release notes](docs/release-notes-0.11.1.md)).
 Version 0.11.2 shows a video's first frame as soon as it opens and loads the
 filmstrip faster ([release notes](docs/release-notes-0.11.2.md)).
+Version 0.12.0 can finish screenshots without the finish chooser
+([release notes](docs/release-notes-0.12.0.md)).
 
 ## Take a screenshot
 
@@ -170,7 +172,10 @@ Highlights offer color and opacity, steps offer circle and number colors and
 size, and blur offers strength. Choices are remembered for new marks of each
 type. Video annotations use the same controls. Click outside a style panel
 to close it. Esc finishes text, cancels a drag, clears the selected mark,
-resets the tool to Select, then leaves Edit, one step at a time.
+resets the tool to Select, then leaves Edit, one step at a time. In the
+floating editor of a new screenshot, that last step closes the screenshot
+without copying it; marks you made are kept as a draft in History. Press F
+to go to the finishes instead.
 
 <p align="center"><img src="docs/media/edit.gif" width="800" alt="Typing a label on a screenshot, drawing an arrow and blurring a list"></p>
 
@@ -244,6 +249,7 @@ Clipboard-only copies add no history item. Editable drafts may remain. Screensho
 | Marking up or video | Shift+drag | Constrain angles, draw squares or circles, keep corner proportions, or move straight |
 | Marking up or video | Arrow keys / Shift+arrow keys | Move a selected mark one / ten source pixels |
 | Marking up | Shift+H | Hide possible secrets |
+| Marking up | F | Go to the finishes |
 | Marking up | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Marking up | Delete, Ctrl+D, F2 | Delete, duplicate, rewrite the selected label |
 | Marking up | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste the selected mark. Never copies or closes the screenshot |

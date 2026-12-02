@@ -19,6 +19,27 @@ Screenshots can now skip the finish chooser.
   chooser for one screenshot and `omaframe --capture --chooser` always shows
   it, whatever the setting. They work with no option, `--screen`, `--repeat`
   and `--delay`, and a running Omaframe honors them.
+- **Esc closes the floating editor.** In the editor that opens from the
+  finish chooser or from a screenshot's notification, Esc still finishes
+  text, cancels a drag, clears the selection and resets the tool first. With
+  nothing left to cancel it now closes the screenshot instead of going back
+  to the finish chooser. Nothing is copied, and marks you made are kept as a
+  draft in History. Press F to go to the finishes; F works in the full
+  editor too.
+- **Fixed:** a key bound to Omaframe through a quoted path, such as
+  `'/opt/bin/omaframe' --record`, was shown in Settings as the screenshot
+  key.
+- **Fixed:** after resuming a draft, or reopening a screenshot made with
+  another finish, changing the padding or aspect saved that finish as the
+  one new screenshots start from. A screenshot now keeps its own finish
+  while it is open, and only a finish you pick is remembered.
+
+The package is built against Omarchy stable. It was installed fresh and as an
+upgrade from 0.11.2 on the stable, rc and edge channels, and used in isolated
+Omarchy desktops on stable (Hyprland 0.56.2, Qt 6.12.0) and edge
+(Hyprland 0.57.2, Qt 6.12.1): a direct screenshot, opening it again from its
+notification, the chooser, the editor, F and Esc. CI ran the nineteen
+headless suites on both Omarchy stable and current Arch.
 
 Update through `omarchy update` or `sudo pacman -Syu`, then reopen Omaframe.
 Existing captures, settings and drafts are preserved.

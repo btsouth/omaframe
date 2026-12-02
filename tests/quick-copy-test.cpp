@@ -235,13 +235,17 @@ private slots:
     // The chooser's remembered finish is untouched.
     QCOMPARE(QSettings().value("style").toInt(), 3);
     studio.leaveQuickMode();
-    QCOMPARE(studio.style(), 3);
     if (autoSave) {
       QVERIFY(QFileInfo::exists(studio.savedPath()));
       QCOMPARE(QImage(studio.savedPath()).size(), copied.size());
       QCOMPARE(contents(clipboard()), contents(studio.savedPath()));
     } else
       QVERIFY(!QDir(temp.filePath("output")).exists());
+    // Raw stays with this screenshot. The next one starts from the
+    // remembered finish.
+    QCOMPARE(studio.style(), 8);
+    studio.closeImage();
+    QCOMPARE(studio.style(), 3);
   }
   void chooserOverridesApplyToOneCapture() {
     ImageStore store;
@@ -373,6 +377,7 @@ private slots:
     QVERIFY(!QImage(clipboard()).isNull());
     QCOMPARE(studio.style(), 8);
     studio.leaveQuickMode();
+    studio.closeImage();
     QCOMPARE(studio.style(), 0); // The remembered default, not Raw.
   }
   void directCaptureReopensWithItsFinish() {
@@ -396,12 +401,73 @@ private slots:
     QCOMPARE(studio.quickState(), QString("editing"));
     QCOMPARE(studio.style(), 8); // Its own finish, Raw.
     QCOMPARE(studio.sourceSize(), snapshot.original.size());
-    // Its finish can still be changed, and Pin is available.
+    // Raw is this screenshot's alone: saving another option does not make
+    // it the remembered finish.
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    // Its finish can still be changed, and Pin is available. A finish picked
+    // by hand is remembered.
     studio.setStyle(5);
     QCOMPARE(studio.style(), 5);
+    QCOMPARE(QSettings().value("style").toInt(), 5);
     QSignalSpy pinned(&studio, &Studio::pinRequested);
     studio.pin();
     QTRY_COMPARE_WITH_TIMEOUT(pinned.count(), 1, 15000);
+  }
+  void reopenedDirectCaptureLeavesTheRememberedFinish() {
+    ImageStore store;
+    Studio studio(&store, false);
+    studio.setAutoSaveScreenshots(false);
+    studio.setSkipChooser(true);
+    studio.setStyle(3);
+    QSignalSpy dismissed(&studio, &Studio::dismissRequested);
+    select(studio);
+    QTRY_COMPARE_WITH_TIMEOUT(dismissed.count(), 1, 15000);
+    const Studio::Snapshot snapshot = studio.snapshot();
+    studio.leaveQuickMode();
+    studio.closeImage();
+    QVERIFY(studio.reopen(snapshot));
+    QCOMPARE(studio.style(), 8);
+    studio.marks()->edit("box", .1, .1, .4, .4);
+    // Closing the editor again. While the screenshot stays open, back in the
+    // studio for example, it keeps its own finish.
+    studio.dismissQuick();
+    studio.leaveQuickMode();
+    QCOMPARE(studio.style(), 8);
+    // The next screenshot starts from the remembered finish, not from Raw.
+    studio.closeImage();
+    QCOMPARE(studio.style(), 3);
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    // Its draft kept Raw, and resuming the draft does not make Raw the
+    // remembered finish either.
+    QCOMPARE(studio.drafts().size(), 1);
+    studio.resumeDraft(studio.drafts().first().toMap().value("id").toString());
+    QCOMPARE(studio.marks()->edits().size(), 1);
+    QCOMPARE(studio.style(), 8);
+    studio.setPadding(studio.padding() > .1 ? .05 : .15);
+    QCOMPARE(QSettings().value("style").toInt(), 3);
+    studio.closeImage();
+    QCOMPARE(studio.style(), 3);
+  }
+  void closingTheQuickEditorKeepsMarksAsADraft() {
+    ImageStore store;
+    Studio studio(&store, false);
+    prepare(studio);
+    studio.openEditor();
+    studio.marks()->edit("box", .1, .1, .4, .4);
+    // What Esc does once nothing is left to cancel in the quick editor.
+    QSignalSpy dismissed(&studio, &Studio::dismissRequested);
+    studio.dismissQuick();
+    QCOMPARE(dismissed.count(), 1);
+    studio.leaveQuickMode();
+    studio.closeImage();
+    QVERIFY(!studio.hasImage());
+    QCOMPARE(studio.drafts().size(), 1);
+    QVERIFY(!QFileInfo::exists(clipboard()));
+    studio.resumeDraft(studio.drafts().first().toMap().value("id").toString());
+    QCOMPARE(studio.marks()->edits().size(), 1);
+    QCOMPARE(studio.marks()->edits().first().type, QString("box"));
   }
   void finishedScreenshotReopensWithItsMarks() {
     ImageStore store;

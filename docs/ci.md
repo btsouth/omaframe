@@ -8,12 +8,13 @@ log, including when tests fail. It does not publish packages or releases.
 It runs twice: once on Omarchy's stable mirror, which releases build against,
 and once on current Arch to catch newer Qt early.
 
-Eighteen CTest suites have the `headless` label:
+Nineteen CTest suites have the `headless` label:
 
 | Suite | Coverage |
 | --- | --- |
 | quick-copy | Finish chooser actions, clipboard-only copies, failure retry and guards for busy, empty or cancelled captures |
 | pins | Pin placement over the captured area, zoom, corner resize, edge limits and the pin list |
+| capture-request | Capture command lines and requests to a running Omaframe: delays, the finish chooser overrides and rejected combinations |
 | navigation | Unsaved-edit decisions, repeated commands, save completion, failed-save retry and cancellation |
 | recording | Recorder lifecycle, readiness, pause/resume, failure handling, stop placement and shortcut setup that preserves custom bindings, with stub tools |
 | displays | Display geometry, window targets and powered-off display filtering from fixtures |
