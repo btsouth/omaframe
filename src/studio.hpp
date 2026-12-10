@@ -146,8 +146,10 @@ class Studio final : public QObject {
   /** A short note about reading or copying the text, or empty. */
   Q_PROPERTY(QString textNote READ textNote NOTIFY changed)
 public:
-  explicit Studio(ImageStore *store, bool withDemo = true);
+  explicit Studio(ImageStore *store, bool withDemo = true,
+                  bool deferStartupScan = false);
   ~Studio() override;
+  void ensureStartupMetadata();
   int revision() const { return m_revision; }
   bool hasImage() const { return !m_original.isNull(); }
   bool tallImage() const;
@@ -511,6 +513,7 @@ private:
   QString m_quickState = "idle", m_captureMonitor, m_pointerMonitor;
   int m_pendingFinish = -1;
   bool m_editing = false, m_thumbnailsStale = false, m_returnToStudio = false;
+  bool m_startupScanned = false;
   // What OCR found, only ever kept in memory. Secrets are fractions of the
   // whole image, already grown to cover their edges.
   QVector<QRectF> m_secrets;

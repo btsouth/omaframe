@@ -1,7 +1,15 @@
 #include "displays.hpp"
 #include "window-targets.hpp"
+#include <QDir>
 #include <QJsonDocument>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QTest>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
 
 class DisplaysTest : public QObject {
   Q_OBJECT
@@ -90,6 +98,55 @@ private slots:
     // A repeat on DP-1 knows to select again elsewhere.
     QCOMPARE(WindowTargets::dark(monitors), QStringList({"DP-1"}));
     QCOMPARE(WindowTargets::dark({}), QStringList());
+  }
+  void hyprlandQueryReadsUnixSocket() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString sig = "test-sig";
+    const QString hyprDir = temp.filePath("hypr/" + sig);
+    QVERIFY(QDir().mkpath(hyprDir));
+    const QByteArray sockPath = (hyprDir + "/.socket.sock").toUtf8();
+    const int server = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    QVERIFY(server >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    QVERIFY(sockPath.size() < int(sizeof(addr.sun_path)));
+    std::memcpy(addr.sun_path, sockPath.constData(), size_t(sockPath.size()) + 1);
+    QCOMPARE(::bind(server, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
+    QCOMPARE(::listen(server, 1), 0);
+    QByteArray received;
+    std::thread responder([&] {
+      const int client = ::accept(server, nullptr, nullptr);
+      if (client >= 0) {
+        char buf[128];
+        const ssize_t n = ::recv(client, buf, sizeof(buf), 0);
+        if (n > 0)
+          received = QByteArray(buf, qsizetype(n));
+        const char reply[] = R"({"x":42,"y":99})";
+        (void)::send(client, reply, sizeof(reply) - 1, 0);
+        ::close(client);
+      }
+      ::close(server);
+    });
+    const QByteArray prevSig = qgetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const QByteArray prevRt = qgetenv("XDG_RUNTIME_DIR");
+    const auto restore = qScopeGuard([&] {
+      if (prevSig.isNull())
+        qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+      else
+        qputenv("HYPRLAND_INSTANCE_SIGNATURE", prevSig);
+      if (prevRt.isNull())
+        qunsetenv("XDG_RUNTIME_DIR");
+      else
+        qputenv("XDG_RUNTIME_DIR", prevRt);
+    });
+    qputenv("XDG_RUNTIME_DIR", temp.path().toUtf8());
+    qputenv("HYPRLAND_INSTANCE_SIGNATURE", sig.toUtf8());
+    const QByteArray out =
+        WindowTargets::hyprlandQuery("j/cursorpos", {"-j", "cursorpos"}, 1000);
+    responder.join();
+    QCOMPARE(received, QByteArray("j/cursorpos"));
+    QCOMPARE(out, QByteArray(R"({"x":42,"y":99})"));
   }
 };
 QTEST_APPLESS_MAIN(DisplaysTest)

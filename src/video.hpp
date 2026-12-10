@@ -80,8 +80,9 @@ class Video : public QObject {
   Q_PROPERTY(double cameraDuration READ cameraDuration NOTIFY changed)
 public:
   static constexpr int ThumbnailCount = 16;
-  explicit Video(QObject *parent = nullptr);
+  explicit Video(QObject *parent = nullptr, bool deferStartupScan = false);
   ~Video() override;
+  void ensureStartupMetadata();
   QUrl source() const { return m_source; }
   QString name() const { return m_name; }
   QString dimensions() const { return m_dimensions; }
@@ -172,6 +173,7 @@ private:
   QVariantMap m_cameraLayout{
       {"visible", false}, {"width", 0.24}, {"x", 0.74}, {"y", 0.72}};
   QVariantList m_drafts;
+  bool m_startupScanned = false;
   QString m_draftId, m_draftSignature, m_savedSignature;
   bool m_draftDeleted = false;
   qint64 m_sourceSize = 0, m_sourceModified = 0;

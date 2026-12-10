@@ -184,11 +184,18 @@ static void removeAbandonedExports(const QString &directory) {
   }
 }
 
-Video::Video(QObject *parent) : QObject(parent) {
+void Video::ensureStartupMetadata() {
+  if (m_startupScanned)
+    return;
+  m_startupScanned = true;
+  refreshDrafts();
+  removeAbandonedExports(m_directory);
+}
+
+Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
   m_draftTimer.setSingleShot(true);
   m_draftTimer.setInterval(250);
   connect(&m_draftTimer, &QTimer::timeout, this, &Video::saveDraftNow);
-  refreshDrafts();
   m_marks.setLockCheck([this] { return m_busy; });
   connect(&m_marks, &MarkDocument::message, this, [this](const QString &text) {
     m_status = text;
@@ -208,7 +215,11 @@ Video::Video(QObject *parent) : QObject(parent) {
                                        QStandardPaths::MoviesLocation) +
                                        "/Omaframe")
           .toString();
-  removeAbandonedExports(m_directory);
+  if (deferStartupScan) {
+    QTimer::singleShot(250, this, &Video::ensureStartupMetadata);
+  } else {
+    ensureStartupMetadata();
+  }
   // x264 uses every core; run it below normal priority so the desktop stays
   // responsive during an export.
   m_encoder.setChildProcessModifier([] {
