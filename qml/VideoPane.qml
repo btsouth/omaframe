@@ -40,7 +40,9 @@ Item {
     readonly property url cameraPlayerSource: video.cameraSource
     readonly property bool editable: loaded && !video.busy && !loadingEditState
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
-    readonly property string signature: JSON.stringify([clipStart.toFixed(3), clipEnd.toFixed(3), muted, cuts.map(c => [c.start.toFixed(3), c.end.toFixed(3)]), video.marks.annotations, video.marks.cropBounds, video.cameraLayout])
+    readonly property string cutsJson: JSON.stringify(cuts.map(c => [c.start.toFixed(3), c.end.toFixed(3)]))
+    readonly property string marksJson: JSON.stringify(video.marks.annotations) + "," + JSON.stringify(video.marks.cropBounds) + "," + JSON.stringify(video.cameraLayout)
+    readonly property string signature: "[" + JSON.stringify(clipStart.toFixed(3)) + "," + JSON.stringify(clipEnd.toFixed(3)) + "," + (muted ? "true" : "false") + "," + cutsJson + "," + marksJson + "]"
     // The mark tool: select, blur, redact, arrow, box, text or step.
     property string tool: "select"
     readonly property bool typing: markCanvas.typing || startField.activeFocus || endField.activeFocus
@@ -778,22 +780,27 @@ Item {
                             visible: preview.modelData.type === "redact"
                             color: "#151a20"
                         }
-                        ShaderEffectSource {
-                            id: area
+                        Loader {
                             anchors.fill: parent
-                            visible: false
-                            live: true
-                            sourceItem: preview.modelData.type === "blur" && preview.visible ? output : null
-                            sourceRect: Qt.rect(preview.x, preview.y, preview.width, preview.height)
-                        }
-                        MultiEffect {
-                            anchors.fill: parent
-                            visible: preview.modelData.type === "blur"
-                            source: area
-                            autoPaddingEnabled: false
-                            blurEnabled: true
-                            blurMax: 64
-                            blur: 1
+                            active: preview.modelData.type === "blur" && preview.visible
+                            sourceComponent: Item {
+                                ShaderEffectSource {
+                                    id: area
+                                    anchors.fill: parent
+                                    visible: false
+                                    live: true
+                                    sourceItem: output
+                                    sourceRect: Qt.rect(preview.x, preview.y, preview.width, preview.height)
+                                }
+                                MultiEffect {
+                                    anchors.fill: parent
+                                    source: area
+                                    autoPaddingEnabled: false
+                                    blurEnabled: true
+                                    blurMax: 64
+                                    blur: 1
+                                }
+                            }
                         }
                     }
                 }

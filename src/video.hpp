@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
+#include <atomic>
 #include <memory>
 
 class ImageStore;
@@ -197,6 +198,7 @@ private:
   QStringList m_thumbnails;
   std::unique_ptr<QTemporaryDir> m_thumbnailDir;
   int m_generation = 0;
+  std::shared_ptr<std::atomic_bool> m_thumbCancel;
   bool m_thumbnailsLoading = false;
   QString m_name, m_dimensions, m_status = "Open a recording to get started.",
                                 m_directory, m_saved, m_temporary, m_final,

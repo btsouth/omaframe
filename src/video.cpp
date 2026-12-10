@@ -366,6 +366,8 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
           });
 }
 Video::~Video() {
+  if (m_thumbCancel)
+    *m_thumbCancel = true;
   saveDraftNow();
   if (m_encoder.state() != QProcess::NotRunning) {
     m_encoder.kill();
@@ -377,6 +379,8 @@ Video::~Video() {
 void Video::open(const QUrl &url) {
   if (m_busy || !url.isLocalFile())
     return;
+  if (m_thumbCancel)
+    *m_thumbCancel = true;
   saveDraftNow();
   m_busy = true;
   m_exporting = false;
@@ -498,6 +502,9 @@ void Video::open(const QUrl &url) {
 }
 void Video::makeThumbnails() {
   const int generation = ++m_generation;
+  if (m_thumbCancel)
+    *m_thumbCancel = true;
+  const auto cancel = m_thumbCancel = std::make_shared<std::atomic_bool>(false);
   m_thumbnails.clear();
   m_thumbnailsLoading = false;
   m_thumbnailDir = std::make_unique<QTemporaryDir>();
@@ -516,18 +523,25 @@ void Video::makeThumbnails() {
           });
   watcher->setFuture(QtConcurrent::run([dir = m_thumbnailDir->path(),
                                         file = m_source.toLocalFile(),
-                                        duration = m_duration] {
-    // Each frame is a short seek of its own. A single decode of the whole
-    // clip is slower for high-bitrate recordings, so run several seeks at
-    // once instead, in waves the machine can take.
-    const int wave = std::clamp(QThread::idealThreadCount() / 2, 2, 8);
+                                        duration = m_duration, cancel] {
+    // Each frame is a short seek of its own. Keep a sliding pool of workers
+    // full so a slow keyframe seek does not stall the remaining frames.
+    const int limit = std::clamp(QThread::idealThreadCount() / 2, 2, 8);
     auto framePath = [&](int i) {
       return QString("%1/%2.jpg").arg(dir).arg(i, 2, 10, QChar('0'));
     };
-    QStringList frames;
-    for (int first = 0; first < ThumbnailCount; first += wave) {
-      std::vector<std::unique_ptr<QProcess>> running;
-      for (int i = first; i < std::min(first + wave, ThumbnailCount); ++i) {
+    struct Slot {
+      int index = -1;
+      std::unique_ptr<QProcess> process;
+      QDeadlineTimer deadline;
+    };
+    std::vector<Slot> active;
+    active.reserve(size_t(limit));
+    QStringList frames(ThumbnailCount);
+    int next = 0;
+    auto launchNext = [&] {
+      while (!*cancel && int(active.size()) < limit && next < ThumbnailCount) {
+        const int i = next++;
         auto ffmpeg = std::make_unique<QProcess>();
         ffmpeg->start(
             "ffmpeg",
@@ -535,25 +549,47 @@ void Video::makeThumbnails() {
              QString::number(duration * (i + 0.5) / ThumbnailCount, 'f', 3),
              "-i", file, "-frames:v", "1", "-an", "-vf", "scale=-2:120",
              "-q:v", "5", framePath(i)});
-        running.push_back(std::move(ffmpeg));
+        active.push_back({i, std::move(ffmpeg), QDeadlineTimer(10000)});
       }
-      // A seek that runs late is dropped; its neighbours stand in for it.
-      const QDeadlineTimer deadline(10000);
-      for (int k = 0; k < int(running.size()); ++k) {
-        const auto &ffmpeg = running[k];
-        const bool done = ffmpeg->waitForFinished(
-            int(std::max<qint64>(1, deadline.remainingTime())));
-        if (!done) {
-          ffmpeg->kill();
-          ffmpeg->waitForFinished();
+    };
+    launchNext();
+    while (!active.empty()) {
+      if (*cancel) {
+        for (auto &slot : active) {
+          if (slot.process->state() != QProcess::NotRunning) {
+            slot.process->kill();
+            slot.process->waitForFinished(500);
+          }
         }
-        const QString path = framePath(first + k);
-        frames << (done && ffmpeg->exitStatus() == QProcess::NormalExit &&
-                           ffmpeg->exitCode() == 0 && QFileInfo::exists(path)
-                       ? QUrl::fromLocalFile(path).toString()
-                       : QString());
+        return QStringList();
       }
+      bool progressed = false;
+      for (size_t k = 0; k < active.size();) {
+        auto &slot = active[k];
+        const bool finished =
+            slot.process->state() == QProcess::NotRunning ||
+            slot.process->waitForFinished(k == 0 ? 15 : 1);
+        const bool timedOut = !finished && slot.deadline.hasExpired();
+        if (!finished && !timedOut) {
+          ++k;
+          continue;
+        }
+        if (timedOut) {
+          slot.process->kill();
+          slot.process->waitForFinished(500);
+        }
+        const QString path = framePath(slot.index);
+        if (!timedOut && slot.process->exitStatus() == QProcess::NormalExit &&
+            slot.process->exitCode() == 0 && QFileInfo::exists(path))
+          frames[slot.index] = QUrl::fromLocalFile(path).toString();
+        active.erase(active.begin() + ptrdiff_t(k));
+        progressed = true;
+      }
+      if (progressed)
+        launchNext();
     }
+    if (*cancel)
+      return QStringList();
     // A frame past the last keyframe can come back empty. Each missing frame
     // repeats the one before it, or the first that worked.
     const auto found =
