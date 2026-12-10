@@ -637,6 +637,13 @@ void CaptureHistoryModel::removeRowInPlace(int row) {
     return;
   const QString key = entryKey(m_rows[row]);
   const QString path = m_rows[row].path;
+  {
+    QMutexLocker lock(&cacheMutex);
+    if (auto it = m_requests.find(key); it != m_requests.end()) {
+      *it.value() = true;
+      m_requests.erase(it);
+    }
+  }
   beginRemoveRows({}, row, row);
   m_rows.removeAt(row);
   endRemoveRows();
@@ -649,6 +656,8 @@ void CaptureHistoryModel::removeRowInPlace(int row) {
   m_thumbnails.remove(key);
   m_durations.remove(key);
   emit changed();
+  if (m_busy)
+    refresh();
 }
 void CaptureHistoryModel::setFilter(const QString &value) {
   if (m_filter != value) {
@@ -796,8 +805,19 @@ void CaptureHistoryModel::setVisibleRange(int first, int last) {
                                                   : "image://history/" + key);
           if (!image.isNull())
             m_images->put(key, image);
-          if (row < m_rows.size() && entryKey(m_rows[row]) == key)
-            emit dataChanged(index(row), index(row), {Thumbnail, Duration});
+          int targetRow =
+              (row < m_rows.size() && entryKey(m_rows[row]) == key) ? row : -1;
+          if (targetRow < 0) {
+            for (int r = 0; r < m_rows.size(); ++r) {
+              if (entryKey(m_rows[r]) == key) {
+                targetRow = r;
+                break;
+              }
+            }
+          }
+          if (targetRow >= 0)
+            emit dataChanged(index(targetRow), index(targetRow),
+                             {Thumbnail, Duration});
         });
     watcher->setFuture(QtConcurrent::run(&m_pool, [e, cache, cancel] {
       qint64 duration;
@@ -850,8 +870,13 @@ bool CaptureHistoryModel::action(int row, const QString &action,
     ok = true;
   } else if (e.draft && action == "delete-draft") {
     emit deleteDraft(e.draftKind, e.draftId);
-    removeRowInPlace(row);
-    ok = true;
+    if (!QFileInfo::exists(e.draftPath)) {
+      removeRowInPlace(row);
+      ok = true;
+    } else {
+      refresh();
+      ok = false;
+    }
   } else if (!e.draft) {
     const auto url = QUrl::fromLocalFile(e.path);
     if (action == "edit" && canEditAt(row)) {

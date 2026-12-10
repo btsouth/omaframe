@@ -76,12 +76,19 @@ ColumnLayout {
             interval: 120
             onTriggered: history.search = searchField.text
         }
+        Connections {
+            target: history
+            function onChanged() {
+                if (!searchDebounce.running && searchField.text !== history.search)
+                    searchField.text = history.search;
+            }
+        }
         TextField {
             id: searchField
             Layout.preferredWidth: Math.max(120, Math.min(280, pane.width / 3))
-            text: history.search
             placeholderText: "Search filenames"
             Accessible.name: "Search History filenames"
+            Component.onCompleted: text = history.search
             onTextChanged: {
                 if (text === history.search) { searchDebounce.stop(); return; }
                 if (text.length === 0) { searchDebounce.stop(); history.search = ""; }
