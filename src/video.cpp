@@ -379,8 +379,6 @@ Video::~Video() {
 void Video::open(const QUrl &url) {
   if (m_busy || !url.isLocalFile())
     return;
-  if (m_thumbCancel)
-    *m_thumbCancel = true;
   saveDraftNow();
   m_busy = true;
   m_exporting = false;
