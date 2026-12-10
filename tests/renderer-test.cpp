@@ -301,6 +301,26 @@ private slots:
     auto preview = Frame::compose(source, {3, 0.1, 1}, 480);
     QCOMPARE(preview.size(), QSize(480, 480));
   }
+  void preparedComposeMatchesDirectComposeAcrossStyles() {
+    const QImage source = crampedCapture();
+    const Frame::Prepared prepared = Frame::prepare(source, Frame::edgeRoom(source), true);
+    Frame::ShadowCache sharedShadow;
+    for (int style = 0; style <= 8; ++style) {
+      const Frame::Options opts{style, 0.07, 0};
+      const QImage direct = Frame::compose(source, opts, 640);
+      Frame::ShadowCache *shadow = (style != 5 && style != 8) ? &sharedShadow : nullptr;
+      const QImage fast = Frame::compose(prepared, opts, 640, 0, shadow);
+      QCOMPARE(fast.size(), direct.size());
+      QCOMPARE(fast, direct);
+    }
+  }
+  void edgeRoomMatchesAcrossPixelFormats() {
+    const QImage premul = crampedCapture();
+    const QMargins expected = Frame::edgeRoom(premul);
+    QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_ARGB32)), expected);
+    QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_RGB32)), expected);
+    QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_RGB888)), expected);
+  }
 };
 QTEST_MAIN(RendererTest)
 #include "renderer-test.moc"

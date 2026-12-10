@@ -10,6 +10,7 @@
 #include "recording.hpp"
 #include "window-targets.hpp"
 #include <QBuffer>
+#include <QColorSpace>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -36,6 +37,7 @@
 #include <QWindow>
 #include <QtConcurrent>
 #include <algorithm>
+#include <future>
 #include <utility>
 #include <cmath>
 #include <cstdlib>
@@ -178,8 +180,12 @@ Control placeControl(const QList<Display> &displays, const QString &captured,
 } // namespace ScrollUi
 
 Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
+  m_previewPool.setMaxThreadCount(1);
+  m_ocrPool.setMaxThreadCount(2);
+  m_draftPool.setMaxThreadCount(1);
   m_marks.setLockCheck([this] { return m_busy; });
   connect(&m_marks, &MarkDocument::edited, this, [this](bool modified) {
+    ++m_editsRevision;
     if (modified)
       invalidateSaved();
     if (m_copyTextPending)
@@ -240,7 +246,7 @@ Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
   m_originalsSummary = summarizeOriginals(&m_originalsCount);
   m_draftTimer.setSingleShot(true);
   m_draftTimer.setInterval(250);
-  connect(&m_draftTimer, &QTimer::timeout, this, &Studio::saveDraftNow);
+  connect(&m_draftTimer, &QTimer::timeout, this, &Studio::saveDraftAsync);
   refreshDrafts();
   connect(qGuiApp, &QGuiApplication::screenAdded, this,
           [this](QScreen *) { emit changed(); });
@@ -260,7 +266,13 @@ Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
   if (withDemo)
     loadDemo();
 }
-Studio::~Studio() { stopReading(); }
+Studio::~Studio() {
+  stopReading();
+  m_latestGeneration->store(-1, std::memory_order_relaxed);
+  m_previewPool.waitForDone();
+  m_ocrPool.waitForDone();
+  m_draftPool.waitForDone();
+}
 QStringList Studio::monitors() const {
   QStringList result{"All displays"};
   for (const auto &names : Displays::describe(Displays::fromScreens()))
@@ -401,37 +413,62 @@ void Studio::setKeepOriginals(bool value) {
   emit changed();
 }
 
-struct PreviewResult {
-  QImage source, uncropped, preview;
-  QString error;
-  QVector<QImage> thumbnails;
-  QSize workingSize;
-  QRectF cropBounds;
-  QMargins edgeRoom;
-};
 void Studio::scheduleRender() {
+  struct PreviewResult {
+    bool cancelled = false;
+    std::shared_ptr<const RenderCache> cache;
+    QImage preview;
+    QVector<QImage> thumbnails;
+  };
   if (m_draftDirty)
     m_draftTimer.start();
   const int generation = ++m_generation;
+  m_latestGeneration->store(generation, std::memory_order_relaxed);
   m_rendering = true;
   emit changed();
+  const quint64 sourceRevision = m_sourceRevision;
+  const quint64 editsRevision = m_editsRevision;
+  const Frame::Options options = m_options;
+  const bool thumbsValid =
+      m_thumbsKey.valid && m_thumbsKey.sourceRevision == sourceRevision &&
+      m_thumbsKey.editsRevision == editsRevision &&
+      qFuzzyCompare(m_thumbsKey.padding, options.padding) &&
+      m_thumbsKey.aspect == options.aspect;
+  const bool thumbnails = !m_editing && !thumbsValid;
+  m_thumbnailsStale = m_editing && !thumbsValid;
+  const std::shared_ptr<const RenderCache> cached =
+      m_renderCache && m_renderCache->sourceRevision == sourceRevision &&
+              m_renderCache->editsRevision == editsRevision
+          ? m_renderCache
+          : nullptr;
   auto *watcher = new QFutureWatcher<PreviewResult>(this);
   connect(watcher, &QFutureWatcher<PreviewResult>::finished, this,
-          [this, watcher, generation] {
+          [this, watcher, generation, sourceRevision, editsRevision, options,
+           thumbnails] {
             const auto result = watcher->result();
             watcher->deleteLater();
-            if (generation != m_generation)
+            if (generation != m_generation || result.cancelled || !result.cache)
               return;
-            m_store->put("source", result.source);
-            m_store->put("uncropped", result.uncropped);
+            m_renderCache =
+                result.cache->error.isEmpty() ? result.cache : nullptr;
+            m_store->put("source", result.cache->source);
+            m_store->put("uncropped", result.cache->uncropped);
             m_store->put("preview", result.preview);
-            for (int i = 0; i < result.thumbnails.size(); ++i)
-              m_store->put(QString("style%1").arg(i), result.thumbnails[i]);
-            m_workingSize = result.workingSize;
-            m_previewCropBounds = result.cropBounds;
-            m_edgeRoom = result.edgeRoom;
+            if (thumbnails && result.thumbnails.size() == 9) {
+              for (int i = 0; i < result.thumbnails.size(); ++i)
+                m_store->put(QString("style%1").arg(i), result.thumbnails[i]);
+              if (result.cache->error.isEmpty()) {
+                m_thumbsKey = {sourceRevision, editsRevision, options.padding,
+                               options.aspect, true};
+                m_thumbnailsStale = false;
+              }
+            }
+            m_workingSize = result.cache->workingSize;
+            m_previewCropBounds = result.cache->cropBounds;
+            m_edgeRoom = result.cache->edgeRoom;
             m_rendering = false;
-            if (!result.error.isEmpty()) m_status = result.error;
+            if (!result.cache->error.isEmpty())
+              m_status = result.cache->error;
             ++m_revision;
             emit changed();
             if (m_pendingFinish >= 0) {
@@ -440,56 +477,113 @@ void Studio::scheduleRender() {
             }
           });
   // Each request owns immutable implicitly-shared input. Obsolete results never
-  // reach the UI.
-  const QVector<Frame::Edit> edits = m_marks.visibleEdits();
-  const bool thumbnails = !m_editing;
-  m_thumbnailsStale = !thumbnails;
-  watcher->setFuture(QtConcurrent::run(&m_previewPool,
-      [source = m_original, edits, options = m_options, thumbnails] {
+  // reach the UI, and superseded queued jobs bail out before heavy work.
+  const QVector<Frame::Edit> edits = cached ? QVector<Frame::Edit>{}
+                                            : m_marks.visibleEdits();
+  watcher->setFuture(QtConcurrent::run(
+      &m_previewPool,
+      [source = cached ? QImage{} : m_original, edits, options, thumbnails,
+       cached, sourceRevision, editsRevision, generation,
+       latestGeneration = m_latestGeneration] {
         PreviewResult result;
-        const QRect pixels = Frame::cropPixels(source.size(), edits);
-        if (!source.isNull())
-          result.cropBounds = QRectF(double(pixels.x()) / source.width(),
-                                  double(pixels.y()) / source.height(),
-                                  double(pixels.width()) / source.width(),
-                                  double(pixels.height()) / source.height());
-        const QImage uncropped = Frame::applyEdits(source, edits, false, &result.error);
-        const QImage working = Frame::cropImage(uncropped, edits);
-        result.workingSize = working.size();
-        result.edgeRoom = Frame::edgeRoom(working);
-        // Scale by a pixel budget, not by the long edge alone: a 20000 pixel
-        // page shown at 1600 keeps only a sliver of width, which makes
-        // annotating and cropping guesswork. At 6 megapixels it stays wide
-        // enough to read and still costs about 24 MB, not the page's 200.
-        const bool tall = qint64(working.height()) >
-                          qint64(working.width()) * kTallImageRatio;
-        const auto scaledTo = [](const QImage &image, qint64 pixels, int edge) {
-          const QSize target = ScrollUi::fitBudget(image.size(), pixels, edge);
-          if (target == image.size())
-            return image;
-          return image.scaled(target, Qt::IgnoreAspectRatio,
-                              Qt::SmoothTransformation);
+        auto cancelled = [&] {
+          return latestGeneration->load(std::memory_order_relaxed) !=
+                 generation;
         };
-        result.uncropped = scaledTo(uncropped, kPreviewPixels, kPreviewMaxEdge);
-        result.source = scaledTo(working, kPreviewPixels, kPreviewMaxEdge);
-        if (tall) {
+        if (cancelled()) {
+          result.cancelled = true;
+          return result;
+        }
+        std::shared_ptr<const RenderCache> cache = cached;
+        if (!cache) {
+          auto built = std::make_shared<RenderCache>();
+          built->sourceRevision = sourceRevision;
+          built->editsRevision = editsRevision;
+          const QRect pixels = Frame::cropPixels(source.size(), edits);
+          if (!source.isNull())
+            built->cropBounds =
+                QRectF(double(pixels.x()) / source.width(),
+                       double(pixels.y()) / source.height(),
+                       double(pixels.width()) / source.width(),
+                       double(pixels.height()) / source.height());
+          const QImage uncropped =
+              Frame::applyEdits(source, edits, false, &built->error);
+          if (cancelled()) {
+            result.cancelled = true;
+            return result;
+          }
+          const QImage working = Frame::cropImage(uncropped, edits);
+          built->workingSize = working.size();
+          built->edgeRoom = Frame::edgeRoom(working);
+          // Scale by a pixel budget, not by the long edge alone: a 20000 pixel
+          // page shown at 1600 keeps only a sliver of width, which makes
+          // annotating and cropping guesswork. At 6 megapixels it stays wide
+          // enough to read and still costs about 24 MB, not the page's 200.
+          built->tall = qint64(working.height()) >
+                        qint64(working.width()) * kTallImageRatio;
+          const auto scaledTo = [](const QImage &image, qint64 pixels,
+                                   int edge) {
+            const QSize target = ScrollUi::fitBudget(image.size(), pixels, edge);
+            if (target == image.size())
+              return image;
+            return image.scaled(target, Qt::IgnoreAspectRatio,
+                                Qt::SmoothTransformation);
+          };
+          built->uncropped = scaledTo(uncropped, kPreviewPixels, kPreviewMaxEdge);
+          built->source = scaledTo(working, kPreviewPixels, kPreviewMaxEdge);
+          if (cancelled()) {
+            result.cancelled = true;
+            return result;
+          }
+          if (built->tall) {
+            built->previewPrepared = Frame::prepare(
+                built->source, Frame::edgeRoom(built->source), true);
+            const QImage thumbBase =
+                scaledTo(working, kThumbnailPixels, kPreviewMaxEdge);
+            built->thumbPrepared = Frame::prepare(
+                thumbBase, Frame::edgeRoom(thumbBase), false);
+            built->thumbPrepared.adaptiveHue =
+                built->previewPrepared.adaptiveHue;
+            built->thumbPrepared.hasAdaptiveHue =
+                built->previewPrepared.hasAdaptiveHue;
+          } else {
+            const Frame::Prepared fullPrepared =
+                Frame::prepare(working, built->edgeRoom, true);
+            built->previewPrepared = Frame::scaledPrepared(fullPrepared, 1600);
+            built->thumbPrepared = Frame::scaledPrepared(fullPrepared, 640);
+          }
+          cache = std::move(built);
+        }
+        result.cache = cache;
+        if (cancelled()) {
+          result.cancelled = true;
+          return result;
+        }
+        if (cache->tall) {
           // Framing and aspect changes can grow the image again, so cap the
           // composed result before its allocation too.
-          result.preview = Frame::compose(
-              scaledTo(working, kPreviewPixels, kPreviewMaxEdge), options,
-              kPreviewMaxEdge, kPreviewPixels);
+          result.preview = Frame::compose(cache->previewPrepared, options,
+                                          kPreviewMaxEdge, kPreviewPixels);
         } else {
-          result.preview = Frame::compose(working, options, 1600);
+          result.preview = Frame::compose(cache->previewPrepared, options, 1600);
         }
-        const QImage thumbSource =
-            tall ? scaledTo(working, kThumbnailPixels, kPreviewMaxEdge)
-                 : working;
-        for (int i = 0; thumbnails && i < 9; ++i) {
-          auto opt = options;
-          opt.style = i;
-          result.thumbnails.append(
-              Frame::compose(thumbSource, opt, tall ? kPreviewMaxEdge : 640,
-                             tall ? kThumbnailPixels : 0));
+        if (thumbnails) {
+          result.thumbnails.reserve(9);
+          Frame::ShadowCache sharedShadow;
+          for (int i = 0; i < 9; ++i) {
+            if (cancelled()) {
+              result.cancelled = true;
+              return result;
+            }
+            auto opt = options;
+            opt.style = i;
+            Frame::ShadowCache *shadow =
+                (i != 5 && i != 8) ? &sharedShadow : nullptr;
+            result.thumbnails.append(Frame::compose(
+                cache->thumbPrepared, opt,
+                cache->tall ? kPreviewMaxEdge : 640,
+                cache->tall ? kThumbnailPixels : 0, shadow));
+          }
         }
         return result;
       }));
@@ -505,6 +599,10 @@ bool Studio::loadImage(QImage image, QString name, bool demo) {
   restoreRememberedStyle();
   image.setDevicePixelRatio(1);
   m_original = std::move(image);
+  ++m_sourceRevision;
+  ++m_editsRevision;
+  m_renderCache.reset();
+  m_thumbsKey.valid = false;
   m_workingSize = m_original.size();
   m_edgeRoom = {};
   m_sourceMonitor.clear();
@@ -530,8 +628,13 @@ void Studio::closeImage() {
   if (!saveDraftNow())
     return;
   restoreRememberedStyle();
-  ++m_generation;
+  const int cancelledGen = ++m_generation;
+  m_latestGeneration->store(cancelledGen, std::memory_order_relaxed);
   m_original = {};
+  ++m_sourceRevision;
+  ++m_editsRevision;
+  m_renderCache.reset();
+  m_thumbsKey.valid = false;
   m_workingSize = {};
   m_edgeRoom = {};
   m_name.clear();
@@ -642,6 +745,184 @@ void Studio::refreshDrafts() {
   m_drafts = drafts;
   emit changed();
 }
+void Studio::upsertDraftEntry(const QString &id, const QString &name,
+                              qint64 modifiedMs, int editsCount,
+                              const QString &imagePath, bool exported) {
+  const QVariantMap entry{
+      {"id", id},
+      {"name", name.isEmpty() ? QString("Screenshot") : name},
+      {"when", QDateTime::fromMSecsSinceEpoch(modifiedMs).toString("MMM d, h:mm AP")},
+      {"modified", modifiedMs},
+      {"edits", editsCount},
+      {"image", QUrl::fromLocalFile(imagePath).toString()},
+      {"exported", exported}};
+  for (int i = 0; i < m_drafts.size(); ++i) {
+    if (m_drafts[i].toMap().value("id").toString() == id) {
+      m_drafts.removeAt(i);
+      break;
+    }
+  }
+  m_drafts.prepend(entry);
+  emit changed();
+}
+
+static constexpr int kPngCompression = 25;
+
+static bool encodePng(const QImage &image, QByteArray &png, QString &error) {
+  png.clear();
+  QBuffer buffer(&png);
+  buffer.open(QIODevice::WriteOnly);
+  QImageWriter writer(&buffer, "png");
+  writer.setCompression(kPngCompression);
+  if (!writer.write(image)) {
+    error = writer.errorString();
+    return false;
+  }
+  return true;
+}
+
+static bool writeBytes(const QString &path, const QByteArray &bytes,
+                       QString &error, bool privateFile = false) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    error = file.errorString();
+    return false;
+  }
+  if (privateFile &&
+      !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) {
+    error = "Could not set private permissions on the original backup.";
+    return false;
+  }
+  if (file.write(bytes) != bytes.size()) {
+    error = file.errorString();
+    return false;
+  }
+  if (!file.commit()) {
+    error = file.errorString();
+    return false;
+  }
+  return true;
+}
+
+static QImage stripMetadata(const QImage &image) {
+  if (image.format() == QImage::Format_ARGB32_Premultiplied &&
+      image.textKeys().isEmpty() && !image.colorSpace().isValid())
+    return image;
+  QImage flattened(image.size(), QImage::Format_ARGB32_Premultiplied);
+  flattened.fill(Qt::transparent);
+  QPainter painter(&flattened);
+  painter.drawImage(0, 0, image);
+  return flattened;
+}
+
+void Studio::saveDraftAsync() {
+  if (m_quickState == "copying")
+    return;
+  if (m_marks.transforming()) {
+    m_draftTimer.start();
+    return;
+  }
+  m_draftTimer.stop();
+  if (!m_draftDirty || m_demo || m_original.isNull())
+    return;
+  if (m_draftId.isEmpty() && m_marks.edits().isEmpty()) {
+    m_draftDirty = false;
+    emit changed();
+    return;
+  }
+  if (m_draftId.isEmpty())
+    m_draftId = QUuid::createUuid().toString(QUuid::Id128);
+  const QString directory = draftsDirectory();
+  const QString draftId = m_draftId;
+  const QString sourcePath = directory + "/" + draftId + ".png";
+  const QString name = m_name;
+  const QString savedPath = m_savedPath;
+  const auto markEdits = m_marks.edits();
+  QJsonArray edits;
+  for (const auto &edit : markEdits)
+    edits.append(Frame::editToJson(edit));
+  const QJsonObject document{{"version", 1},
+                             {"name", name},
+                             {"style", m_options.style},
+                             {"padding", m_options.padding},
+                             {"aspect", m_options.aspect},
+                             {"selected", m_marks.selected()},
+                             {"savedPath", savedPath},
+                             {"edits", edits}};
+  const QByteArray serialized =
+      QJsonDocument(document).toJson(QJsonDocument::Compact);
+  const int editsCount = edits.size();
+  const quint64 token = ++m_draftSaveToken;
+  m_draftTokens.insert(draftId, token);
+  const bool needImage = !QFileInfo::exists(sourcePath);
+  const QImage original = needImage ? m_original : QImage{};
+  struct DraftSaveResult {
+    bool ok = false;
+    QString error;
+    qint64 modifiedMs = 0;
+    bool exported = false;
+  };
+  auto *watcher = new QFutureWatcher<DraftSaveResult>(this);
+  connect(watcher, &QFutureWatcher<DraftSaveResult>::finished, this,
+          [this, watcher, draftId, name, editsCount, sourcePath, token] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            if (m_draftTokens.value(draftId) != token)
+              return;
+            if (!result.ok) {
+              if (m_draftId == draftId) {
+                m_status = result.error;
+                emit changed();
+              }
+              return;
+            }
+            if (m_draftId == draftId)
+              m_draftDirty = false;
+            upsertDraftEntry(draftId, name, result.modifiedMs, editsCount,
+                             sourcePath, result.exported);
+          });
+  watcher->setFuture(QtConcurrent::run(
+      &m_draftPool, [directory, draftId, sourcePath, savedPath, serialized,
+                     original, needImage] {
+        DraftSaveResult result;
+        if (!QDir().mkpath(directory)) {
+          result.error =
+              "Could not save editable draft. Check the application data folder.";
+          return result;
+        }
+        QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner |
+                                             QFile::ExeOwner);
+        if (needImage && !QFileInfo::exists(sourcePath)) {
+          QSaveFile source(sourcePath);
+          if (!source.open(QIODevice::WriteOnly) ||
+              !source.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) {
+            result.error = "Could not save the private draft image.";
+            return result;
+          }
+          QImageWriter writer(&source, "png");
+          writer.setCompression(kPngCompression);
+          if (!writer.write(original) || !source.commit()) {
+            result.error = "Could not finish saving the private draft image.";
+            return result;
+          }
+        }
+        const QString metaPath = directory + "/" + draftId + ".json";
+        QSaveFile metadata(metaPath);
+        if (!metadata.open(QIODevice::WriteOnly) ||
+            !metadata.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+            metadata.write(serialized) != serialized.size() ||
+            !metadata.commit()) {
+          result.error = "Could not finish saving the editable draft.";
+          return result;
+        }
+        result.ok = true;
+        result.modifiedMs =
+            QFileInfo(metaPath).lastModified().toMSecsSinceEpoch();
+        result.exported = QFileInfo::exists(savedPath);
+        return result;
+      }));
+}
+
 bool Studio::saveDraftNow() {
   if (m_quickState == "copying")
     return !draftDirty();
@@ -650,6 +931,7 @@ bool Studio::saveDraftNow() {
     return false;
   }
   m_draftTimer.stop();
+  m_draftPool.waitForDone();
   if (!m_draftDirty || m_demo || m_original.isNull())
     return true;
   if (m_draftId.isEmpty() && m_marks.edits().isEmpty()) {
@@ -677,6 +959,7 @@ bool Studio::saveDraftNow() {
       return false;
     }
     QImageWriter writer(&source, "png");
+    writer.setCompression(kPngCompression);
     if (!writer.write(m_original) || !source.commit()) {
       m_status = "Could not finish saving the private draft image.";
       emit changed();
@@ -693,7 +976,8 @@ bool Studio::saveDraftNow() {
                              {"aspect", m_options.aspect},
                              {"selected", m_marks.selected()},
                              {"savedPath", m_savedPath}, {"edits", edits}};
-  QSaveFile metadata(directory + "/" + m_draftId + ".json");
+  const QString metaPath = directory + "/" + m_draftId + ".json";
+  QSaveFile metadata(metaPath);
   const QByteArray serialized = QJsonDocument(document).toJson(QJsonDocument::Compact);
   if (!metadata.open(QIODevice::WriteOnly) ||
       !metadata.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
@@ -703,8 +987,11 @@ bool Studio::saveDraftNow() {
     emit changed();
     return false;
   }
+  m_draftTokens.insert(m_draftId, ++m_draftSaveToken);
   m_draftDirty = false;
-  refreshDrafts();
+  upsertDraftEntry(m_draftId, m_name,
+                   QFileInfo(metaPath).lastModified().toMSecsSinceEpoch(),
+                   edits.size(), sourcePath, QFileInfo::exists(m_savedPath));
   return true;
 }
 void Studio::discardUnsavedDraft() {
@@ -763,6 +1050,10 @@ void Studio::resumeDraft(const QString &id) {
     return;
   }
   m_original = std::move(image);
+  ++m_sourceRevision;
+  ++m_editsRevision;
+  m_renderCache.reset();
+  m_thumbsKey.valid = false;
   m_workingSize = m_original.size();
   m_edgeRoom = {};
   m_sourceMonitor.clear();
@@ -793,6 +1084,8 @@ void Studio::resumeDraft(const QString &id) {
 void Studio::deleteDraft(const QString &id) {
   if (m_busy || !validDraftId(id))
     return;
+  m_draftPool.waitForDone();
+  m_draftTokens.insert(id, ++m_draftSaveToken);
   const QString directory = draftsDirectory();
   bool removed = true;
   for (const QString &suffix : {".json", ".png"}) {
@@ -804,9 +1097,20 @@ void Studio::deleteDraft(const QString &id) {
     m_draftTimer.stop();
     m_draftId.clear();
     m_draftDirty = false;
+    ++m_draftSaveToken;
   }
   m_status = removed ? "Editable draft removed." : "Could not remove all draft files.";
-  refreshDrafts();
+  if (removed) {
+    for (int i = 0; i < m_drafts.size(); ++i) {
+      if (m_drafts[i].toMap().value("id").toString() == id) {
+        m_drafts.removeAt(i);
+        break;
+      }
+    }
+    emit changed();
+  } else {
+    refreshDrafts();
+  }
 }
 void Studio::clearOriginals() {
   if (m_busy)
@@ -839,7 +1143,7 @@ bool writePng(const QString &path, const QImage &image, QString &error,
     return false;
   }
   QImageWriter writer(&file, "png");
-  writer.setCompression(60);
+  writer.setCompression(kPngCompression);
   if (!writer.write(image)) {
     error = writer.errorString();
     return false;
@@ -926,7 +1230,7 @@ void Studio::accept() {
   const QString originalDirectory = keepOriginals() ? originalsDirectory() : QString();
   auto *watcher = new QFutureWatcher<ExportResult>(this);
   connect(watcher, &QFutureWatcher<ExportResult>::finished, this,
-          [this, watcher] {
+          [this, watcher, hadBackup = !originalDirectory.isEmpty()] {
             auto r = watcher->result();
             watcher->deleteLater();
             m_busy = false;
@@ -942,7 +1246,8 @@ void Studio::accept() {
             m_backupPending = !r.path.isEmpty() && !r.backupSaved;
             m_status = exportStatus(r);
             if (m_failedDraftExport) m_status += " " + draftError;
-            m_originalsSummary = summarizeOriginals(&m_originalsCount);
+            if (hadBackup)
+              m_originalsSummary = summarizeOriginals(&m_originalsCount);
             if (m_quickMode)
               m_quickState = r.path.isEmpty() || m_copyPending || m_backupPending || m_failedDraftExport
                                  ? "failed"
@@ -974,31 +1279,36 @@ void Studio::accept() {
       r.error = r.renderError;
       return r;
     }
-    QImage composed = Frame::compose(edited, options);
-    // A fresh raster strips imported PNG text and other source metadata,
-    // including in Raw mode.
-    QImage flattened(composed.size(), QImage::Format_ARGB32_Premultiplied);
-    flattened.fill(Qt::transparent);
-    {
-      QPainter painter(&flattened);
-      painter.drawImage(0, 0, composed);
-    }
-    if (!writePng(path, flattened, r.error)) {
+    const QImage composed = Frame::compose(edited, options);
+    // Strip imported PNG text and source color space, including in Raw mode,
+    // without copying freshly composed canvases that already carry none.
+    const QImage flattened = stripMetadata(composed);
+    QByteArray png;
+    if (!encodePng(flattened, png, r.error) || !writeBytes(path, png, r.error)) {
       r.error = "Could not save image: " + r.error;
       return r;
     }
     r.path = path;
     if (originalDirectory.isEmpty()) {
-      // Keeping private originals is off: nothing else to write.
+      // Keeping private originals is off: copy directly from memory.
       r.backupSaved = true;
+      r.copied = copyPngBytes(png, r.copyError);
     } else {
+      // Overlap clipboard piping with writing the private original backup.
+      auto copyFuture = std::async(std::launch::async, [&png] {
+        QString copyError;
+        const bool copied = copyPngBytes(png, copyError);
+        return std::pair<bool, QString>{copied, std::move(copyError)};
+      });
       r.backupPath = originalDirectory + "/" + id + ".png";
       r.backupSaved = QDir().mkpath(originalDirectory) &&
                       writePng(r.backupPath, source, r.backupError, true);
       if (!r.backupSaved && r.backupError.isEmpty())
         r.backupError = "Could not create the original backup folder.";
+      auto [copied, copyError] = copyFuture.get();
+      r.copied = copied;
+      r.copyError = std::move(copyError);
     }
-    r.copied = copyPng(path, r.copyError);
     return r;
   }));
 }
@@ -1627,6 +1937,9 @@ bool Studio::reopen(const Snapshot &snapshot) {
   if (!loadImage(snapshot.original, snapshot.name, false))
     return false;
   m_marks.restore(m_original, snapshot.edits, -1);
+  ++m_editsRevision;
+  m_renderCache.reset();
+  m_thumbsKey.valid = false;
   // Its own finish, for this screenshot only: the remembered one stays.
   m_options = snapshot.options;
   m_borrowedStyle = m_options.style != rememberedStyle();
@@ -1703,21 +2016,10 @@ void Studio::copyQuick() {
       return result;
     }
     const QImage composed = Frame::compose(edited, options);
-    QImage flattened(composed.size(), QImage::Format_ARGB32_Premultiplied);
-    flattened.fill(Qt::transparent);
-    {
-      QPainter painter(&flattened);
-      painter.drawImage(0, 0, composed);
-    }
+    const QImage flattened = stripMetadata(composed);
     QByteArray png;
-    QBuffer buffer(&png);
-    buffer.open(QIODevice::WriteOnly);
-    QImageWriter writer(&buffer, "png");
-    writer.setCompression(60);
-    if (!writer.write(flattened)) {
-      result.error = writer.errorString();
+    if (!encodePng(flattened, png, result.error))
       return result;
-    }
     if (!copyPngBytes(png, result.error))
       return result;
     if (!notificationPreview)
@@ -1966,7 +2268,7 @@ void Studio::copyText() {
   // rendered marks, including redactions and blurs.
   // Rendering text uses GUI font resources, so join this worker before the
   // studio and GUI application are destroyed, just like preview rendering.
-  watcher->setFuture(QtConcurrent::run(&m_previewPool,
+  watcher->setFuture(QtConcurrent::run(&m_ocrPool,
       [image = m_original, edits = m_marks.edits(), cancel = m_copyTextCancel] {
         if (cancel->load())
           return std::optional<QString>{};

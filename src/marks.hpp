@@ -175,4 +175,14 @@ private:
   int m_selected = -1;
   int m_hiddenEdit = -1;
   double m_duration = 0, m_playhead = 0;
+  struct CachedLabelDefaults {
+    QString color;
+    QString background;
+    double backgroundOpacity = 1.0;
+    QString textStyle;
+    QString textAlign;
+    int fontPx = 0;
+  };
+  mutable std::optional<CachedLabelDefaults> m_labelDefaults;
+  mutable quint64 m_labelDefaultsRevision = 0;
 };

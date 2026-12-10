@@ -4,6 +4,7 @@
 #include <QLineF>
 #include <QPainter>
 #include <QSettings>
+#include <atomic>
 #include <cmath>
 
 void MarkDocument::reset(const QImage &base) {
@@ -50,25 +51,42 @@ int MarkDocument::newTextPixels() const {
   return std::clamp(
       qRound(std::min(m_base.width(), m_base.height()) * 0.06), 20, 64);
 }
+static std::atomic<quint64> g_labelDefaultsRevision{1};
+
 QVariantMap MarkDocument::labelDefaults() const {
-  QSettings settings;
-  settings.beginGroup("labels");
-  auto color = [&settings](const QString &key, const QString &fallback) {
-    const QColor value(settings.value(key, fallback).toString());
-    return value.isValid() ? value.name() : fallback;
-  };
-  const QString style = settings.value("textStyle", "box").toString();
-  const QString align = settings.value("textAlign", "center").toString();
-  bool validOpacity = false;
-  double opacity = settings.value("backgroundOpacity", 1.).toDouble(&validOpacity);
-  if (!validOpacity || !std::isfinite(opacity)) opacity = 1.;
-  const int pixels = settings.value("fontPx", 0).toInt();
-  return {{"color", color("color", "#ffffff")},
-          {"background", color("background", "#151a20")},
-          {"backgroundOpacity", std::clamp(opacity, 0., 1.)},
-          {"textStyle", style == "shadow" ? "shadow" : "box"},
-          {"textAlign", QStringList{"left", "center", "right"}.contains(align) ? align : "center"},
-          {"fontPx", pixels >= 8 && pixels <= 4096 ? pixels : newTextPixels()}};
+  const quint64 currentRevision =
+      g_labelDefaultsRevision.load(std::memory_order_acquire);
+  if (!m_labelDefaults || m_labelDefaultsRevision != currentRevision) {
+    QSettings settings;
+    settings.beginGroup("labels");
+    auto color = [&settings](const QString &key, const QString &fallback) {
+      const QColor value(settings.value(key, fallback).toString());
+      return value.isValid() ? value.name() : fallback;
+    };
+    const QString style = settings.value("textStyle", "box").toString();
+    const QString align = settings.value("textAlign", "center").toString();
+    bool validOpacity = false;
+    double opacity =
+        settings.value("backgroundOpacity", 1.).toDouble(&validOpacity);
+    if (!validOpacity || !std::isfinite(opacity)) opacity = 1.;
+    const int pixels = settings.value("fontPx", 0).toInt();
+    m_labelDefaults = CachedLabelDefaults{
+        color("color", "#ffffff"),
+        color("background", "#151a20"),
+        std::clamp(opacity, 0., 1.),
+        style == "shadow" ? "shadow" : "box",
+        QStringList{"left", "center", "right"}.contains(align) ? align
+                                                               : "center",
+        pixels >= 8 && pixels <= 4096 ? pixels : 0};
+    m_labelDefaultsRevision = currentRevision;
+  }
+  return {{"color", m_labelDefaults->color},
+          {"background", m_labelDefaults->background},
+          {"backgroundOpacity", m_labelDefaults->backgroundOpacity},
+          {"textStyle", m_labelDefaults->textStyle},
+          {"textAlign", m_labelDefaults->textAlign},
+          {"fontPx", m_labelDefaults->fontPx ? m_labelDefaults->fontPx
+                                             : newTextPixels()}};
 }
 QVariantMap MarkDocument::labelStyle() const {
   const auto selected = selectedAnnotation();
@@ -1157,6 +1175,8 @@ void MarkDocument::setLabelStyle(const QVariantMap &style) {
   settings.beginGroup("labels");
   for (auto it = fields.begin(); it != fields.end(); ++it)
     settings.setValue(it.key(), it.value());
+  g_labelDefaultsRevision.fetch_add(1, std::memory_order_release);
+  m_labelDefaults.reset();
   // Default-only choices never dirty the current image or enter its undo history.
   if (modified) commit();
   else emit changed();
