@@ -993,8 +993,10 @@ void Video::revealGif() {
 void Video::setOutputDirectory(const QUrl &url) {
   if (m_busy || !url.isLocalFile())
     return;
-  if (m_directory != url.toLocalFile()) History::rememberFolder(m_directory);
+  const bool folderChanged = m_directory != url.toLocalFile();
+  if (folderChanged) History::rememberFolder(m_directory);
   m_directory = url.toLocalFile();
   QSettings().setValue("videoDirectory", m_directory);
   emit changed();
+  if (folderChanged) emit outputDirectoryChanged();
 }

@@ -634,6 +634,53 @@ private slots:
                  !coldLog.contains("is not a function"),
              coldLog.constData());
   }
+  void imageDraftPreviewIsCachedAndInvalidated() {
+    const QString id(32, 'a');
+    QImage source(64, 64, QImage::Format_ARGB32_Premultiplied);
+    source.fill(Qt::red);
+    QVERIFY(source.save(data + "/drafts/" + id + ".png"));
+    const QString meta = data + "/drafts/" + id + ".json";
+    json(meta, {{"version", 1},
+                {"name", "Draft"},
+                {"style", 8},
+                {"padding", 0.05},
+                {"aspect", 0},
+                {"selected", -1},
+                {"savedPath", ""},
+                {"edits", QJsonArray()}});
+    auto rows = scan();
+    QCOMPARE(rows.size(), 1);
+    QVERIFY(!rows[0].key.isEmpty());
+    QCOMPARE(rows[0].key, History::thumbnailKey(rows[0]));
+    const QString cache = folder + "/draft-cache";
+    const QImage first = History::thumbnail(rows[0], cache, cancel);
+    QVERIFY(!first.isNull());
+    const QString cached = cache + '/' + rows[0].key + ".jpg";
+    QVERIFY(QFileInfo::exists(cached));
+    const auto publicPerms = QFile::ReadGroup | QFile::WriteGroup |
+                             QFile::ExeGroup | QFile::ReadOther |
+                             QFile::WriteOther | QFile::ExeOther;
+    QVERIFY(!(QFileInfo(cached).permissions() & publicPerms));
+    // Second call returns the cached thumbnail.
+    const QImage second = History::thumbnail(rows[0], cache, cancel);
+    QVERIFY(!second.isNull());
+    QCOMPARE(second.size(), first.size());
+    // Editing the draft invalidates the old cache entry.
+    json(meta, {{"version", 1},
+                {"name", "Draft updated"},
+                {"style", 0},
+                {"padding", 0.05},
+                {"aspect", 0},
+                {"selected", -1},
+                {"savedPath", ""},
+                {"edits", QJsonArray()}});
+    auto updated = scan();
+    QCOMPARE(updated.size(), 1);
+    QVERIFY(updated[0].key != rows[0].key);
+    QVERIFY(!History::thumbnail(updated[0], cache, cancel).isNull());
+    QVERIFY(!QFileInfo::exists(cached));
+    QVERIFY(QFileInfo::exists(cache + '/' + updated[0].key + ".jpg"));
+  }
   void largeFolderBound() {
     for (int i = 0; i < 5000; ++i)
       write(folder + "/Omaframe-" + QString::number(i) + ".png");

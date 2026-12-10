@@ -361,6 +361,7 @@ public:
   Q_INVOKABLE void cancelTextCopy();
 signals:
   void changed();
+  void outputDirectoryChanged();
   void hideStudio();
   void delayHideRequested(quint64 generation);
   void delayBadgeRequested();

@@ -252,6 +252,16 @@ History::scan(const QStringList &folders, const QString &data,
   std::sort(result.begin(), result.end(), [](const Entry &a, const Entry &b) {
     return a.captured == b.captured ? a.path < b.path : a.captured > b.captured;
   });
+  const QLocale locale;
+  for (auto &e : result) {
+    e.key = thumbnailKey(e);
+    const auto date = QDateTime::fromMSecsSinceEpoch(e.captured);
+    e.capturedDate = date.date();
+    e.whenText = locale.toString(date.time(), QLocale::ShortFormat);
+    e.detailText = e.draft ? QStringLiteral("Editable draft")
+                           : QString::number(e.identity.size / 1024) +
+                                 QStringLiteral(" KiB");
+  }
   return result;
 }
 QImage History::draftPreview(const Entry &e) {
@@ -289,11 +299,13 @@ QImage History::draftPreview(const Entry &e) {
   options.style = std::clamp(doc.value("style").toInt(), 0, 8);
   options.padding = std::clamp(doc.value("padding").toDouble(.05), .02, .22);
   options.aspect = std::clamp(doc.value("aspect").toInt(), 0, 4);
-  const auto finished = Frame::compose(edited, options, 1600, 2 * 1024 * 1024);
+  const auto finished = Frame::compose(edited, options, 320);
   if (!unchanged(e))
     return {};
-  return finished.scaled(320, 200, Qt::KeepAspectRatio,
-                         Qt::SmoothTransformation);
+  return finished.width() <= 320 && finished.height() <= 200
+             ? finished
+             : finished.scaled(320, 200, Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
 }
 QString History::thumbnailKey(const Entry &e) {
   const auto id = e.identity;
@@ -326,6 +338,70 @@ void History::trimCache(const QString &directory, qint64 cap) {
     if (QFile::remove(i->absoluteFilePath()))
       bytes -= i->size();
 }
+static QString entryKey(const History::Entry &e) {
+  return e.key.isEmpty() ? History::thumbnailKey(e) : e.key;
+}
+
+static constexpr QFileDevice::Permissions publicPermissions =
+    QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup | QFile::ReadOther |
+    QFile::WriteOther | QFile::ExeOther;
+
+static QImage readCachedThumbnail(const QString &path, qint64 *duration) {
+  QMutexLocker lock(&cacheMutex);
+  if (!History::identify(path).valid)
+    return {};
+  const QFileInfo info(path);
+  if (info.size() > 1024 * 1024)
+    return {};
+  if (info.permissions() & publicPermissions)
+    QFile::setPermissions(path, privateFile);
+  QImageReader reader(path);
+  reader.setAllocationLimit(2);
+  const auto size = reader.size();
+  QImage image =
+      size.width() <= 320 && size.height() <= 200 ? reader.read() : QImage();
+  if (!image.isNull() && image.width() <= 320 && image.height() <= 200) {
+    if (duration) {
+      bool ok = false;
+      const auto ms = image.text("Description").toLongLong(&ok);
+      if (ok && ms >= 0)
+        *duration = ms;
+    }
+    return image;
+  }
+  return {};
+}
+
+static void writeCachedThumbnail(const QString &cache, const QString &key,
+                                 const QString &path, const QImage &image,
+                                 qint64 ms, const History::Entry &e,
+                                 const std::shared_ptr<std::atomic_bool> &cancel) {
+  static std::atomic<int> writes{0};
+  QMutexLocker lock(&cacheMutex);
+  if (*cancel || !History::unchanged(e))
+    return;
+  if (!QDir().mkpath(cache) ||
+      QFileInfo(cache).canonicalFilePath() !=
+          QDir::cleanPath(QFileInfo(cache).absoluteFilePath()))
+    return;
+  QFile::setPermissions(cache, privateDir);
+  const auto prefix = key.left(17);
+  for (const auto &old : QDir(cache).entryInfoList(
+           {prefix + "*.jpg"}, QDir::Files | QDir::NoSymLinks))
+    if (old.absoluteFilePath() != path)
+      QFile::remove(old.absoluteFilePath());
+  QSaveFile file(path);
+  if (file.open(QIODevice::WriteOnly) && file.setPermissions(privateFile)) {
+    QImageWriter writer(&file, "JPEG");
+    if (ms >= 0)
+      writer.setText("Description", QString::number(ms));
+    if (writer.write(image))
+      file.commit();
+  }
+  if ((++writes & 15) == 0)
+    History::trimCache(cache, 16 * 1024 * 1024);
+}
+
 QImage History::thumbnail(const Entry &e, const QString &cache,
                           const std::shared_ptr<std::atomic_bool> &cancel,
                           qint64 *duration) {
@@ -333,8 +409,21 @@ QImage History::thumbnail(const Entry &e, const QString &cache,
     *duration = -1;
   if (*cancel || !unchanged(e))
     return {};
-  if (e.draft)
+  const QString key = entryKey(e);
+  if (e.draft) {
+    if (e.draftKind != "image")
+      return {};
+    if (!cache.isEmpty()) {
+      const QString path = cache + '/' + key + ".jpg";
+      if (QImage cached = readCachedThumbnail(path, nullptr); !cached.isNull())
+        return cached;
+      QImage preview = draftPreview(e);
+      if (!preview.isNull() && !*cancel)
+        writeCachedThumbnail(cache, key, path, preview, -1, e, cancel);
+      return preview;
+    }
     return draftPreview(e);
+  }
   if (e.kind == "Screenshot") {
     QImageReader reader(e.path);
     reader.setAllocationLimit(32);
@@ -345,25 +434,9 @@ QImage History::thumbnail(const Entry &e, const QString &cache,
     auto image = reader.read();
     return !*cancel && unchanged(e) ? image : QImage();
   }
-  const QString path = cache + '/' + thumbnailKey(e) + ".jpg";
-  {
-    QMutexLocker lock(&cacheMutex);
-    if (identify(path).valid && QFileInfo(path).size() <= 1024 * 1024) {
-      QFile::setPermissions(path, privateFile);
-      QImageReader reader(path);
-      reader.setAllocationLimit(2);
-      const auto size = reader.size();
-      QImage image = size.width() <= 320 && size.height() <= 200 ? reader.read()
-                                                                 : QImage();
-      if (!image.isNull() && image.width() <= 320 && image.height() <= 200) {
-        bool ok = false;
-        const auto ms = image.text("Description").toLongLong(&ok);
-        if (duration && ok && ms >= 0)
-          *duration = ms;
-        return image;
-      }
-    }
-  }
+  const QString path = cache + '/' + key + ".jpg";
+  if (QImage cached = readCachedThumbnail(path, duration); !cached.isNull())
+    return cached;
   QProcess ffmpeg;
   const auto parent = ::getpid();
   ffmpeg.setChildProcessModifier([parent] {
@@ -431,27 +504,7 @@ QImage History::thumbnail(const Entry &e, const QString &cache,
   auto image = QImage::fromData(bytes, "JPEG");
   if (image.isNull() || image.width() > 320 || image.height() > 200)
     return {};
-  QMutexLocker lock(&cacheMutex);
-  if (*cancel || !unchanged(e))
-    return {};
-  if (!QDir().mkpath(cache) ||
-      QFileInfo(cache).canonicalFilePath() !=
-          QDir::cleanPath(QFileInfo(cache).absoluteFilePath()))
-    return image;
-  QFile::setPermissions(cache, privateDir);
-  const auto prefix = thumbnailKey(e).left(17);
-  for (const auto &old : QDir(cache).entryInfoList(
-           {prefix + "*.jpg"}, QDir::Files | QDir::NoSymLinks))
-    if (old.absoluteFilePath() != path)
-      QFile::remove(old.absoluteFilePath());
-  QSaveFile file(path);
-  if (file.open(QIODevice::WriteOnly) && file.setPermissions(privateFile)) {
-    QImageWriter writer(&file, "JPEG");
-    writer.setText("Description", QString::number(ms));
-    if (writer.write(image))
-      file.commit();
-  }
-  trimCache(cache, 16 * 1024 * 1024);
+  writeCachedThumbnail(cache, key, path, image, ms, e, cancel);
   return image;
 }
 QImage HistoryImages::requestImage(const QString &id, QSize *size,
@@ -465,6 +518,10 @@ QImage HistoryImages::requestImage(const QString &id, QSize *size,
 void HistoryImages::put(const QString &key, const QImage &image) {
   QMutexLocker lock(&mutex);
   images.insert(key, new QImage(image), int(image.sizeInBytes()));
+}
+bool HistoryImages::contains(const QString &key) {
+  QMutexLocker lock(&mutex);
+  return images.contains(key);
 }
 CaptureHistoryModel::CaptureHistoryModel(HistoryImages *images, QObject *parent)
     : QAbstractListModel(parent), m_images(images) {
@@ -498,19 +555,28 @@ QVariant CaptureHistoryModel::data(const QModelIndex &index, int role) const {
   if (!index.isValid() || index.row() >= m_rows.size())
     return {};
   const auto &e = m_rows[index.row()];
-  const auto date = QDateTime::fromMSecsSinceEpoch(e.captured);
   switch (role) {
   case Name:
     return e.name;
   case Kind:
     return e.kind;
   case Day:
-    return History::dayLabel(date.date());
+    return History::dayLabel(
+        e.capturedDate.isValid()
+            ? e.capturedDate
+            : QDateTime::fromMSecsSinceEpoch(e.captured).date());
   case When:
-    return QLocale().toString(date.time(), QLocale::ShortFormat);
+    return !e.whenText.isEmpty()
+               ? e.whenText
+               : QLocale().toString(
+                     QDateTime::fromMSecsSinceEpoch(e.captured).time(),
+                     QLocale::ShortFormat);
   case Detail:
-    return e.draft ? "Editable draft"
-                   : QString::number(e.identity.size / 1024) + " KiB";
+    return !e.detailText.isEmpty()
+               ? e.detailText
+               : (e.draft ? QStringLiteral("Editable draft")
+                          : QString::number(e.identity.size / 1024) +
+                                QStringLiteral(" KiB"));
   case Incomplete:
     return e.incomplete;
   case Draft:
@@ -518,11 +584,11 @@ QVariant CaptureHistoryModel::data(const QModelIndex &index, int role) const {
   case HasDraft:
     return !e.draftId.isEmpty();
   case Thumbnail:
-    return m_thumbnails.value(History::thumbnailKey(e));
+    return m_thumbnails.value(entryKey(e));
   case CanEdit:
     return e.draft || !e.path.endsWith(".gif", Qt::CaseInsensitive);
   case Duration: {
-    const auto ms = m_durations.value(History::thumbnailKey(e), -1);
+    const auto ms = m_durations.value(entryKey(e), -1);
     if (ms < 0)
       return QString();
     const auto seconds = ms / 1000;
@@ -544,8 +610,7 @@ void CaptureHistoryModel::rebuild() {
   cancelThumbnails();
   beginResetModel();
   m_rows.clear();
-  m_thumbnails.clear();
-  m_durations.clear();
+  QSet<QString> kept;
   for (const auto &e : m_all) {
     if (!e.name.contains(m_search, Qt::CaseInsensitive))
       continue;
@@ -556,9 +621,43 @@ void CaptureHistoryModel::rebuild() {
     if (m_filter == "Recordings" && e.kind != "Recording")
       continue;
     m_rows.append(e);
+    kept.insert(entryKey(e));
   }
+  // Keep already-resolved thumbnails and durations for rows that remain in the
+  // filtered view so searching and filtering do not flash blank.
+  for (auto i = m_thumbnails.begin(); i != m_thumbnails.end();)
+    i = kept.contains(i.key()) ? std::next(i) : m_thumbnails.erase(i);
+  for (auto i = m_durations.begin(); i != m_durations.end();)
+    i = kept.contains(i.key()) ? std::next(i) : m_durations.erase(i);
   endResetModel();
   emit changed();
+}
+void CaptureHistoryModel::removeRowInPlace(int row) {
+  if (row < 0 || row >= m_rows.size())
+    return;
+  const QString key = entryKey(m_rows[row]);
+  const QString path = m_rows[row].path;
+  {
+    QMutexLocker lock(&cacheMutex);
+    if (auto it = m_requests.find(key); it != m_requests.end()) {
+      *it.value() = true;
+      m_requests.erase(it);
+    }
+  }
+  beginRemoveRows({}, row, row);
+  m_rows.removeAt(row);
+  endRemoveRows();
+  for (int i = 0; i < m_all.size(); ++i) {
+    if (entryKey(m_all[i]) == key && m_all[i].path == path) {
+      m_all.removeAt(i);
+      break;
+    }
+  }
+  m_thumbnails.remove(key);
+  m_durations.remove(key);
+  emit changed();
+  if (m_busy)
+    refresh();
 }
 void CaptureHistoryModel::setFilter(const QString &value) {
   if (m_filter != value) {
@@ -635,8 +734,9 @@ void CaptureHistoryModel::refresh() {
     auto entries = History::scan(folders, data, cancel);
     QSet<QString> valid;
     for (const auto &e : entries)
-      if (!e.draft && e.kind == "Recording")
-        valid.insert(History::thumbnailKey(e) + ".jpg");
+      if ((!e.draft && e.kind == "Recording") ||
+          (e.draft && e.draftKind == "image"))
+        valid.insert(entryKey(e) + ".jpg");
     QMutexLocker lock(&cacheMutex);
     if (!*cancel && QFileInfo(cache).canonicalFilePath() ==
                         QDir::cleanPath(QFileInfo(cache).absoluteFilePath())) {
@@ -654,7 +754,7 @@ void CaptureHistoryModel::setVisibleRange(int first, int last) {
   first = std::max(0, first);
   last = std::min({last, first + 20, int(m_rows.size()) - 1});
   for (int i = first; i <= last; ++i)
-    visible.insert(History::thumbnailKey(m_rows[i]));
+    visible.insert(entryKey(m_rows[i]));
   {
     QMutexLocker lock(&cacheMutex);
     for (auto i = m_requests.begin(); i != m_requests.end();) {
@@ -676,9 +776,17 @@ void CaptureHistoryModel::setVisibleRange(int first, int last) {
       "/history";
   for (int i = first; i <= last; ++i) {
     const auto e = m_rows[i];
-    const auto key = History::thumbnailKey(e);
+    const auto key = entryKey(e);
     if (m_thumbnails.contains(key) || m_requests.contains(key))
       continue;
+    // Restore immediately from the in-memory provider cache without spawning a
+    // background decode worker when scrolling back or changing filters.
+    if (m_images && m_images->contains(key) &&
+        (e.kind != "Recording" || e.draft || m_durations.contains(key))) {
+      m_thumbnails.insert(key, "image://history/" + key);
+      emit dataChanged(index(i), index(i), {Thumbnail, Duration});
+      continue;
+    }
     const auto cancel = std::make_shared<std::atomic_bool>(false);
     m_requests.insert(key, cancel);
     const int generation = m_generation;
@@ -697,8 +805,19 @@ void CaptureHistoryModel::setVisibleRange(int first, int last) {
                                                   : "image://history/" + key);
           if (!image.isNull())
             m_images->put(key, image);
-          if (row < m_rows.size() && History::thumbnailKey(m_rows[row]) == key)
-            emit dataChanged(index(row), index(row), {Thumbnail, Duration});
+          int targetRow =
+              (row < m_rows.size() && entryKey(m_rows[row]) == key) ? row : -1;
+          if (targetRow < 0) {
+            for (int r = 0; r < m_rows.size(); ++r) {
+              if (entryKey(m_rows[r]) == key) {
+                targetRow = r;
+                break;
+              }
+            }
+          }
+          if (targetRow >= 0)
+            emit dataChanged(index(targetRow), index(targetRow),
+                             {Thumbnail, Duration});
         });
     watcher->setFuture(QtConcurrent::run(&m_pool, [e, cache, cancel] {
       qint64 duration;
@@ -714,7 +833,7 @@ QString CaptureHistoryModel::nameAt(int row) const {
   return row >= 0 && row < m_rows.size() ? m_rows[row].name : QString();
 }
 QString CaptureHistoryModel::keyAt(int row) const {
-  return row >= 0 && row < m_rows.size() ? History::thumbnailKey(m_rows[row])
+  return row >= 0 && row < m_rows.size() ? entryKey(m_rows[row])
                                          : QString();
 }
 QString CaptureHistoryModel::pathAt(int row) const {
@@ -736,7 +855,7 @@ bool CaptureHistoryModel::action(int row, const QString &action,
   if (row < 0 || row >= m_rows.size())
     return false;
   const auto e = m_rows[row];
-  if ((!expectedKey.isEmpty() && expectedKey != History::thumbnailKey(e)) ||
+  if ((!expectedKey.isEmpty() && expectedKey != entryKey(e)) ||
       !History::unchanged(e)) {
     m_status =
         "This file is missing or changed. Refresh History and try again.";
@@ -751,8 +870,13 @@ bool CaptureHistoryModel::action(int row, const QString &action,
     ok = true;
   } else if (e.draft && action == "delete-draft") {
     emit deleteDraft(e.draftKind, e.draftId);
-    refresh();
-    ok = true;
+    if (!QFileInfo::exists(e.draftPath)) {
+      removeRowInPlace(row);
+      ok = true;
+    } else {
+      refresh();
+      ok = false;
+    }
   } else if (!e.draft) {
     const auto url = QUrl::fromLocalFile(e.path);
     if (action == "edit" && canEditAt(row)) {
@@ -765,17 +889,41 @@ bool CaptureHistoryModel::action(int row, const QString &action,
           QUrl::fromLocalFile(QFileInfo(e.path).absolutePath()));
     else if (action == "trash") {
       ok = QFile::moveToTrash(e.path);
-      if (ok)
-        refresh();
-    } else if (action == "pin" && e.kind == "Screenshot") {
-      QImage image;
-      if (!image.loadFromData(readFile(e.path, e.identity, 256 * 1024 * 1024))) {
-        m_status = "Could not read the saved image. It may have changed.";
-        emit changed();
-        return false;
+      if (ok) {
+        if (e.draftId.isEmpty())
+          removeRowInPlace(row);
+        else
+          // Trashing an exported file that has a linked draft turns that draft
+          // back into its own row; rescan so it appears cleanly.
+          refresh();
       }
-      emit pin(image);
-      ok = true;
+    } else if (action == "pin" && e.kind == "Screenshot") {
+      m_status = "Pinning…";
+      emit changed();
+      auto *watcher = new QFutureWatcher<QImage>(this);
+      connect(watcher, &QFutureWatcherBase::finished, this,
+              [this, watcher] {
+                const QImage image = watcher->result();
+                watcher->deleteLater();
+                if (image.isNull()) {
+                  m_status =
+                      "Could not read the saved image. It may have changed.";
+                  emit changed();
+                  return;
+                }
+                emit pin(image);
+                m_status = "Pinned to the screen.";
+                emit changed();
+              });
+      watcher->setFuture(QtConcurrent::run(&m_pool, [path = e.path,
+                                                     id = e.identity] {
+        QImage image;
+        const auto bytes = readFile(path, id, 256 * 1024 * 1024);
+        if (!bytes.isEmpty())
+          image.loadFromData(bytes);
+        return image;
+      }));
+      return true;
     } else if (action == "copy") {
       auto *mime = new QMimeData;
       if (e.kind == "Screenshot") {
