@@ -56,10 +56,39 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
  *  and which ends close to its content. Zero on edges that are not flat or
  *  already have room. */
 QMargins edgeRoom(const QImage &source);
+/** Precomputed framing inputs so composing multiple styles or options for the
+ *  same source avoids repeated edge inspection, padding, and hue sampling. */
+struct Prepared {
+  QImage source;
+  QSize sourceSize;
+  QImage framed;
+  QSize framedSize;
+  QMargins room;
+  QColor adaptiveHue;
+  bool hasAdaptiveHue = false;
+};
+Prepared prepare(const QImage &capture);
+Prepared prepare(const QImage &capture, QMargins room, bool computeHue = false);
+/** Downscales the raster payloads inside `prepared` to fit within `maxEdge`
+ *  while preserving logical sourceSize/framedSize so padding and aspect ratios
+ *  still match the full-resolution frame. */
+Prepared scaledPrepared(const Prepared &prepared, int maxEdge);
 /** The framed image. Flat edges get their edgeRoom first, except on Raw.
  *  Size caps apply after framing and before allocating the result. */
 QImage compose(const QImage &source, const Options &options,
                int maximumEdge = 0, qint64 maximumPixels = 0);
+struct ShadowCache {
+  QSize size;
+  QRectF rect;
+  double radius = 0;
+  int blur = 0;
+  QImage mask;
+};
+/** Same as compose(source, ...), reusing precomputed framing inputs and an
+ *  optional quarter-resolution shadow mask across styles with matching layout. */
+QImage compose(const Prepared &prepared, const Options &options,
+               int maximumEdge = 0, qint64 maximumPixels = 0,
+               ShadowCache *sharedShadow = nullptr);
 QImage demoImage(int variant = 0);
 /** The size compose() gives an image of `source` pixels with `room` from
  *  edgeRoom(). */

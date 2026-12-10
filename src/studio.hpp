@@ -422,6 +422,10 @@ private:
   void scheduleRender();
   void persistOptions();
   void refreshDrafts();
+  void upsertDraftEntry(const QString &id, const QString &name,
+                        qint64 modifiedMs, int editsCount,
+                        const QString &imagePath, bool exported);
+  void saveDraftAsync();
   void invalidateSaved();
   void finishQuick(int style, bool save);
   void captureImpl(bool region, int monitor, bool repeat,
@@ -433,9 +437,39 @@ private:
   QVector<QRectF> uncoveredSecrets() const;
   void writeText(const QString &text);
   ImageStore *m_store;
-  // Preview workers must finish before this studio and the GUI application
-  // are destroyed. The global pool otherwise outlives Qt's GUI resources.
+  // Preview and draft workers must finish before this studio and the GUI
+  // application are destroyed. The global pool otherwise outlives Qt's GUI
+  // resources.
   QThreadPool m_previewPool;
+  QThreadPool m_draftPool;
+  struct RenderCache {
+    quint64 sourceRevision = 0;
+    quint64 editsRevision = 0;
+    bool tall = false;
+    QImage source;
+    QImage uncropped;
+    QSize workingSize;
+    QRectF cropBounds;
+    QMargins edgeRoom;
+    QString error;
+    Frame::Prepared previewPrepared;
+    Frame::Prepared thumbPrepared;
+  };
+  struct ThumbsKey {
+    quint64 sourceRevision = 0;
+    quint64 editsRevision = 0;
+    double padding = -1;
+    int aspect = -1;
+    bool valid = false;
+  };
+  std::shared_ptr<const RenderCache> m_renderCache;
+  std::shared_ptr<std::atomic<int>> m_latestGeneration =
+      std::make_shared<std::atomic<int>>(0);
+  quint64 m_sourceRevision = 0;
+  quint64 m_editsRevision = 0;
+  quint64 m_draftSaveToken = 0;
+  QHash<QString, quint64> m_draftTokens;
+  ThumbsKey m_thumbsKey;
   QImage m_original;
   QHash<QString, QImage> m_frozen;
   QVariantList m_windowTargets;
