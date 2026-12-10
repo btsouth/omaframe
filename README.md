@@ -41,6 +41,9 @@ Version 0.11.2 shows a video's first frame as soon as it opens and loads the
 filmstrip faster ([release notes](docs/release-notes-0.11.2.md)).
 Version 0.12.0 can finish screenshots without the finish chooser
 ([release notes](docs/release-notes-0.12.0.md)).
+Version 0.12.1 speeds up capture startup, editor rendering, export, History
+browsing, video filmstrip loading, scrolling capture and OCR
+([release notes](docs/release-notes-0.12.1.md)).
 
 ## Take a screenshot
 
