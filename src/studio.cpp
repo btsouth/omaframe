@@ -714,7 +714,8 @@ void Studio::open(const QUrl &url) {
 void Studio::setOutputDirectory(const QUrl &url) {
   if (!url.isLocalFile() || m_busy)
     return;
-  if (m_directory != url.toLocalFile()) History::rememberFolder(m_directory);
+  const bool folderChanged = m_directory != url.toLocalFile();
+  if (folderChanged) History::rememberFolder(m_directory);
   m_directory = url.toLocalFile();
   QSettings().setValue("outputDirectory", m_directory);
   if (m_quickMode && m_quickState == "failed" && recoveryAction().isEmpty()) {
@@ -722,6 +723,7 @@ void Studio::setOutputDirectory(const QUrl &url) {
     m_status = "Save folder changed. Choose a finish to try again.";
   }
   emit changed();
+  if (folderChanged) emit outputDirectoryChanged();
 }
 void Studio::revealSaved() {
   if (!m_savedPath.isEmpty())

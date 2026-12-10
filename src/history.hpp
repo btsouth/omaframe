@@ -23,6 +23,10 @@ struct Entry {
   Identity identity, draftIdentity, sourceIdentity;
   qint64 modified = 0, captured = 0;
   bool incomplete = false, draft = false;
+  // Precomputed during scan() to avoid per-role hashing and formatting on the
+  // GUI thread.
+  QString key, whenText, detailText;
+  QDate capturedDate;
 };
 Identity identify(const QString &path);
 bool unchanged(const Entry &entry);
@@ -46,6 +50,7 @@ public:
   HistoryImages() : QQuickImageProvider(Image), images(8 * 1024 * 1024) {}
   QImage requestImage(const QString &id, QSize *size, const QSize &) override;
   void put(const QString &key, const QImage &image);
+  bool contains(const QString &key);
 
 private:
   QMutex mutex;
@@ -109,6 +114,7 @@ signals:
 
 private:
   void rebuild();
+  void removeRowInPlace(int row);
   void cancelThumbnails();
   HistoryImages *m_images;
   QVector<History::Entry> m_all, m_rows;

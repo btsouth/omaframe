@@ -10,12 +10,18 @@ ColumnLayout {
     function visibleRows() {
         if (!visible || list.count === 0) { history.setVisibleRange(0, -1); return; }
         let first = -1, last = -1;
-        // Headers and row gaps have no index. Probe the viewport itself so
-        // landing on a day heading never starts thumbnails at row zero.
-        for (let y = list.contentY + 1; y < list.contentY + list.height; y += 4) {
+        // Cards are 184px tall (section headers 32px, spacing 6px). Stepping
+        // by 90px plus both viewport edges hits every visible card without
+        // probing every few pixels.
+        const top = list.contentY + 2;
+        const bottom = list.contentY + Math.max(2, list.height - 2);
+        const probe = y => {
             const index = list.indexAt(8, y);
             if (index >= 0) { if (first < 0) first = index; last = index; }
-        }
+        };
+        for (let y = top; y < bottom; y += 90)
+            probe(y);
+        probe(bottom);
         history.setVisibleRange(first, last);
     }
     function select(index) {
@@ -65,12 +71,22 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
+        Timer {
+            id: searchDebounce
+            interval: 120
+            onTriggered: history.search = searchField.text
+        }
         TextField {
+            id: searchField
             Layout.preferredWidth: Math.max(120, Math.min(280, pane.width / 3))
             text: history.search
             placeholderText: "Search filenames"
             Accessible.name: "Search History filenames"
-            onTextChanged: history.search = text
+            onTextChanged: {
+                if (text === history.search) { searchDebounce.stop(); return; }
+                if (text.length === 0) { searchDebounce.stop(); history.search = ""; }
+                else searchDebounce.restart();
+            }
             Keys.onDownPressed: pane.select(0)
         }
     }

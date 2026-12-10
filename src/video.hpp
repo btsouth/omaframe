@@ -144,6 +144,7 @@ public:
   Q_INVOKABLE void setOutputDirectory(const QUrl &url);
 signals:
   void changed();
+  void outputDirectoryChanged();
   void loaded();
   void opening();
   void exported(const QUrl &file);
