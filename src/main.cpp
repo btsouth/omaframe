@@ -9,6 +9,7 @@
 #include "studio.hpp"
 #include "history.hpp"
 #include "video.hpp"
+#include "window-targets.hpp"
 #include <LayerShellQt/Window>
 #include <QCommandLineParser>
 #include <QCryptographicHash>
@@ -60,7 +61,8 @@ int main(int argc, char **argv) {
   app.setApplicationVersion(QStringLiteral(OMAFRAME_VERSION));
   app.setDesktopFileName("io.github.btsouth.omaframe");
   app.setQuitOnLastWindowClosed(false);
-  QThreadPool::globalInstance()->setMaxThreadCount(2);
+  QThreadPool::globalInstance()->setMaxThreadCount(
+      std::clamp(QThread::idealThreadCount(), 2, 6));
   QCommandLineParser parser;
   parser.setApplicationDescription(
       "Screenshots and screen recordings for Omarchy. With no option, "
@@ -183,12 +185,12 @@ int main(int argc, char **argv) {
     return 1;
   auto *store = new ImageStore;
   // The studio opens on its own start screen. The sample image is optional.
-  Studio studio(store, false);
+  Studio studio(store, false, captureStartup);
   QObject::connect(&app, &QCoreApplication::aboutToQuit, &studio,
                    &Studio::saveDraftNow);
   // The engine owns both stores once they are added.
   auto *videoMarks = new ImageStore;
-  Video video;
+  Video video(nullptr, captureStartup);
   Navigation navigation;
   auto *historyImages = new HistoryImages;
   CaptureHistoryModel history(historyImages);
@@ -285,6 +287,8 @@ int main(int argc, char **argv) {
   QObject::connect(&video, &Video::opening, &app,
                    [&] { quickRecordingReview = false; });
   auto ensureWindow = [&]() -> bool {
+    studio.ensureStartupMetadata();
+    video.ensureStartupMetadata();
     if (window)
       return true;
     const auto count = engine.rootObjects().size();
@@ -316,6 +320,7 @@ int main(int argc, char **argv) {
       navigation.request(cmd, path, seconds, chooser);
   };
   QList<QQuickWindow *> selections;
+  std::unique_ptr<QQmlComponent> selectionComponent;
   auto screenFor = [](const QString &name) {
     for (auto *screen : QGuiApplication::screens())
       if (screen->name() == name)
@@ -350,7 +355,9 @@ int main(int argc, char **argv) {
           hyprctl(QStringList{"dispatch"} + legacy);
       };
       for (int attempt = 0; attempt < 30; ++attempt) {
-        const auto clients = QJsonDocument::fromJson(hyprctl({"-j", "clients"})).array();
+        const auto clients = QJsonDocument::fromJson(
+            WindowTargets::hyprlandQuery("j/clients", {"-j", "clients"}, 800))
+                                 .array();
         for (const auto &value : clients) {
           const auto client = value.toObject();
           if (client.value("pid").toInteger() != pid ||
@@ -360,7 +367,10 @@ int main(int argc, char **argv) {
           // user is working, minus the space its bar reserves.
           int width = 1320, height = 760;
           QString workspace;
-          for (const auto &item : QJsonDocument::fromJson(hyprctl({"-j", "monitors"})).array()) {
+          for (const auto &item : QJsonDocument::fromJson(
+                   WindowTargets::hyprlandQuery("j/monitors", {"-j", "monitors"},
+                                                800))
+                                      .array()) {
             const auto m = item.toObject();
             if (m.value("id").toInt(-1) != client.value("monitor").toInt(-2))
               continue;
@@ -930,15 +940,18 @@ int main(int argc, char **argv) {
           }
         }
         mark("capture pixels ready");
+        if (!selectionComponent)
+          selectionComponent = std::make_unique<QQmlComponent>(
+              &engine, QUrl("qrc:/qml/Selection.qml"));
         for (const auto &name : names) {
           auto *screen = screenFor(name);
           if (!screen || screen->name() != name) {
             studio.cancelSelection();
             return;
           }
-          QQmlComponent component(&engine, QUrl("qrc:/qml/Selection.qml"));
           auto *selection = qobject_cast<QQuickWindow *>(
-              component.createWithInitialProperties({{"monitorName", name}}));
+              selectionComponent->createWithInitialProperties(
+                  {{"monitorName", name}}));
           if (!selection) {
             studio.cancelSelection();
             return;

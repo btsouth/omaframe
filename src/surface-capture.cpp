@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <poll.h>
@@ -211,28 +212,29 @@ void frameFailed(void *data, ext_image_copy_capture_frame_v1 *,
 constexpr ext_image_copy_capture_frame_v1_listener kFrameListener{
     frameTransform, frameDamage, framePresentation, frameReady, frameFailed};
 
-bool dispatchUntil(CaptureState &state, const bool *done, int timeoutMs,
-                   QString &error) {
+bool dispatchUntilPredicate(wl_display *display,
+                            const std::function<bool()> &done, int timeoutMs,
+                            QString &error) {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-  while (!*done) {
-    if (wl_display_dispatch_pending(state.display) < 0) {
+  while (!done()) {
+    if (wl_display_dispatch_pending(display) < 0) {
       error = QStringLiteral("Wayland surface capture dispatch failed");
       return false;
     }
-    if (*done)
+    if (done())
       return true;
 
-    while (wl_display_prepare_read(state.display) != 0) {
-      if (wl_display_dispatch_pending(state.display) < 0) {
+    while (wl_display_prepare_read(display) != 0) {
+      if (wl_display_dispatch_pending(display) < 0) {
         error = QStringLiteral("Wayland surface capture dispatch failed");
         return false;
       }
-      if (*done)
+      if (done())
         return true;
     }
-    if (wl_display_flush(state.display) < 0 && errno != EAGAIN) {
-      wl_display_cancel_read(state.display);
+    if (wl_display_flush(display) < 0 && errno != EAGAIN) {
+      wl_display_cancel_read(display);
       error = QStringLiteral("Could not flush Wayland surface capture request");
       return false;
     }
@@ -241,26 +243,32 @@ bool dispatchUntil(CaptureState &state, const bool *done, int timeoutMs,
         std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now());
     if (remaining.count() <= 0) {
-      wl_display_cancel_read(state.display);
+      wl_display_cancel_read(display);
       error = QStringLiteral("Wayland surface capture timed out");
       return false;
     }
-    pollfd descriptor{wl_display_get_fd(state.display), POLLIN, 0};
+    pollfd descriptor{wl_display_get_fd(display), POLLIN, 0};
     const int result =
         poll(&descriptor, 1, static_cast<int>(remaining.count()));
     if (result <= 0 || !(descriptor.revents & POLLIN)) {
-      wl_display_cancel_read(state.display);
+      wl_display_cancel_read(display);
       error = result == 0
                   ? QStringLiteral("Wayland surface capture timed out")
                   : QStringLiteral("Wayland surface capture connection failed");
       return false;
     }
-    if (wl_display_read_events(state.display) < 0) {
+    if (wl_display_read_events(display) < 0) {
       error = QStringLiteral("Could not read Wayland surface capture response");
       return false;
     }
   }
   return true;
+}
+
+bool dispatchUntil(CaptureState &state, const bool *done, int timeoutMs,
+                   QString &error) {
+  return dispatchUntilPredicate(
+      state.display, [done] { return *done; }, timeoutMs, error);
 }
 
 bool createShmBuffer(CaptureState &state, QString &error) {
@@ -571,6 +579,153 @@ bool captureOutputSurface(const MonitorInfo &monitor, QImage &image,
       QStringLiteral("Compositor could not capture the focused output"),
       QStringLiteral("Could not decode native output capture"),
       QStringLiteral("Unsupported transform in native output capture"));
+}
+
+bool captureOutputSurfaces(const QStringList &names,
+                           QHash<QString, QImage> &images, QString &error) {
+  images.clear();
+  if (names.isEmpty()) {
+    error = QStringLiteral("No display was available to capture.");
+    return false;
+  }
+  if (names.size() == 1) {
+    MonitorInfo info;
+    info.name = names.first();
+    QImage image;
+    if (!captureOutputSurface(info, image, error))
+      return false;
+    images.insert(names.first(), std::move(image));
+    return true;
+  }
+
+  // Share a single Wayland display connection and pipeline session setup and
+  // frame capture across all requested outputs.
+  CaptureState shared;
+  if (!connectOutputCaptureDisplay(shared, error))
+    return false;
+
+  struct OutputSlot {
+    QString name;
+    CaptureState state;
+    ~OutputSlot() {
+      // Shared globals are owned by `shared`; detach before ~CaptureState.
+      state.shm = nullptr;
+      state.display = nullptr;
+      state.registry = nullptr;
+      state.outputSourceManager = nullptr;
+      state.captureManager = nullptr;
+    }
+  };
+  std::vector<std::unique_ptr<OutputSlot>> targets;
+  targets.reserve(size_t(names.size()));
+
+  for (const QString &name : names) {
+    if (name.isEmpty()) {
+      error = QStringLiteral("Focused monitor has no output name");
+      return false;
+    }
+    const std::string wanted = name.toStdString();
+    const auto match =
+        std::ranges::find_if(shared.outputs, [&](const auto &output) {
+          return output->name == wanted;
+        });
+    if (match == shared.outputs.end()) {
+      error = QStringLiteral("Could not find Wayland output %1 for capture")
+                  .arg(name);
+      return false;
+    }
+    auto slot = std::make_unique<OutputSlot>();
+    slot->name = name;
+    slot->state.display = shared.display;
+    slot->state.shm = shared.shm;
+    slot->state.outputSourceManager = shared.outputSourceManager;
+    slot->state.captureManager = shared.captureManager;
+    slot->state.source =
+        ext_output_image_capture_source_manager_v1_create_source(
+            shared.outputSourceManager, (*match)->output);
+    slot->state.session = ext_image_copy_capture_manager_v1_create_session(
+        shared.captureManager, slot->state.source, 0);
+    ext_image_copy_capture_session_v1_add_listener(
+        slot->state.session, &kSessionListener, &slot->state);
+    targets.push_back(std::move(slot));
+  }
+
+  // Wait for constraints from all sessions together.
+  if (!dispatchUntilPredicate(
+          shared.display,
+          [&targets] {
+            return std::ranges::all_of(targets, [](const auto &s) {
+              return s->state.constraintsDone;
+            });
+          },
+          2000, error))
+    return false;
+
+  for (const auto &slot : targets) {
+    if (slot->state.stopped) {
+      error = QStringLiteral("Compositor stopped native output capture");
+      return false;
+    }
+    if (!createShmBuffer(slot->state, error))
+      return false;
+    slot->state.frameDone = false;
+    slot->state.frameReady = false;
+    slot->state.failureReason = 0;
+    slot->state.transform = WL_OUTPUT_TRANSFORM_NORMAL;
+    slot->state.frame =
+        ext_image_copy_capture_session_v1_create_frame(slot->state.session);
+    ext_image_copy_capture_frame_v1_add_listener(
+        slot->state.frame, &kFrameListener, &slot->state);
+    ext_image_copy_capture_frame_v1_attach_buffer(slot->state.frame,
+                                                  slot->state.buffer);
+    ext_image_copy_capture_frame_v1_damage_buffer(
+        slot->state.frame, 0, 0,
+        static_cast<int32_t>(slot->state.bufferWidth),
+        static_cast<int32_t>(slot->state.bufferHeight));
+    ext_image_copy_capture_frame_v1_capture(slot->state.frame);
+  }
+
+  // Wait for all frames to arrive concurrently.
+  const bool done = dispatchUntilPredicate(
+      shared.display,
+      [&targets] {
+        return std::ranges::all_of(targets, [](const auto &s) {
+          return s->state.frameDone;
+        });
+      },
+      2000, error);
+  for (const auto &slot : targets) {
+    if (slot->state.frame) {
+      ext_image_copy_capture_frame_v1_destroy(slot->state.frame);
+      slot->state.frame = nullptr;
+    }
+  }
+  if (!done)
+    return false;
+
+  for (const auto &slot : targets) {
+    if (slot->state.stopped) {
+      error = QStringLiteral("Compositor stopped native output capture");
+      return false;
+    }
+    if (!slot->state.frameReady) {
+      error = QStringLiteral("Compositor could not capture the focused output");
+      return false;
+    }
+    const QImage captured = takeCapturedImage(slot->state);
+    if (captured.isNull()) {
+      error = QStringLiteral("Could not decode native output capture");
+      return false;
+    }
+    QImage normalized =
+        normalizeWaylandCapture(captured, slot->state.transform);
+    if (normalized.isNull()) {
+      error = QStringLiteral("Unsupported transform in native output capture");
+      return false;
+    }
+    images.insert(slot->name, std::move(normalized));
+  }
+  return true;
 }
 
 struct OutputCapture::State : capture_detail::CaptureState {};

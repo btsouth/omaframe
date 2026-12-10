@@ -179,7 +179,8 @@ Control placeControl(const QList<Display> &displays, const QString &captured,
 }
 } // namespace ScrollUi
 
-Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
+Studio::Studio(ImageStore *store, bool withDemo, bool deferStartupScan)
+    : m_store(store) {
   m_previewPool.setMaxThreadCount(1);
   m_ocrPool.setMaxThreadCount(2);
   m_draftPool.setMaxThreadCount(1);
@@ -243,11 +244,14 @@ Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
                                         QStandardPaths::PicturesLocation) +
                                         "/Omaframe")
       .toString();
-  m_originalsSummary = summarizeOriginals(&m_originalsCount);
   m_draftTimer.setSingleShot(true);
   m_draftTimer.setInterval(250);
   connect(&m_draftTimer, &QTimer::timeout, this, &Studio::saveDraftAsync);
-  refreshDrafts();
+  if (deferStartupScan) {
+    QTimer::singleShot(250, this, &Studio::ensureStartupMetadata);
+  } else {
+    ensureStartupMetadata();
+  }
   connect(qGuiApp, &QGuiApplication::screenAdded, this,
           [this](QScreen *) { emit changed(); });
   connect(qGuiApp, &QGuiApplication::screenRemoved, this,
@@ -272,6 +276,13 @@ Studio::~Studio() {
   m_previewPool.waitForDone();
   m_ocrPool.waitForDone();
   m_draftPool.waitForDone();
+}
+void Studio::ensureStartupMetadata() {
+  if (m_startupScanned)
+    return;
+  m_startupScanned = true;
+  m_originalsSummary = summarizeOriginals(&m_originalsCount);
+  refreshDrafts();
 }
 QStringList Studio::monitors() const {
   QStringList result{"All displays"};
@@ -1596,40 +1607,38 @@ void Studio::acquireCapture(bool region, int monitor, bool repeat,
                 });
         watcher->setFuture(QtConcurrent::run([requested, screens, region,
                                               repeat, grab]() mutable {
+          QJsonArray cachedMonitors;
+          bool hasMonitors = false;
+          auto queryArray = [](const QByteArray &socketCmd,
+                               const QString &what, int timeoutMs) {
+            const QByteArray raw = WindowTargets::hyprlandQuery(
+                socketCmd, {"-j", what}, timeoutMs);
+            return raw.isEmpty() ? QJsonArray{}
+                                 : QJsonDocument::fromJson(raw).array();
+          };
           if (requested.isEmpty()) {
-            QProcess process;
-            process.start("hyprctl", {"-j", "monitors"});
-            if (!process.waitForFinished(2000)) {
-              process.kill();
-              process.waitForFinished();
+            const QByteArray raw = WindowTargets::hyprlandQuery(
+                "j/monitors", {"-j", "monitors"}, 2000);
+            if (raw.isEmpty()) {
               return SelectionCapture{
                   {{}, "Could not identify the active display."}, {}};
             }
-            const QJsonArray outputs =
-                QJsonDocument::fromJson(process.readAllStandardOutput())
-                    .array();
-            for (const auto &value : outputs) {
+            cachedMonitors = QJsonDocument::fromJson(raw).array();
+            hasMonitors = true;
+            for (const auto &value : cachedMonitors) {
               auto output = value.toObject();
               if (output.value("focused").toBool())
                 requested << output.value("name").toString();
             }
-            if (requested.isEmpty() && !outputs.isEmpty())
-              requested << outputs.first().toObject().value("name").toString();
+            if (requested.isEmpty() && !cachedMonitors.isEmpty())
+              requested << cachedMonitors.first().toObject().value("name").toString();
           }
           SelectionCapture result;
           if (region || repeat) {
-            auto query = [](const QString &what) {
-              QProcess p;
-              p.start("hyprctl", {"-j", what});
-              if (!p.waitForFinished(1000)) {
-                p.kill();
-                p.waitForFinished();
-                return QJsonArray{};
-              }
-              return QJsonDocument::fromJson(p.readAllStandardOutput()).array();
-            };
-            const auto monitors = query("monitors");
-            const auto clients = query("clients");
+            const auto monitors =
+                hasMonitors ? cachedMonitors
+                            : queryArray("j/monitors", "monitors", 1000);
+            const auto clients = queryArray("j/clients", "clients", 1000);
             // A display that is off never sends a frame. Repeating an area
             // there selects again on the displays that are on, like a
             // repeat after the display changed size.
@@ -1641,10 +1650,10 @@ void Studio::acquireCapture(bool region, int monitor, bool repeat,
             result.targets =
                 WindowTargets::fromHyprland(monitors, clients, requested);
             // The display under the pointer answers F before the pointer moves.
-            QProcess cursor;
-            cursor.start("hyprctl", {"-j", "cursorpos"});
-            if (cursor.waitForFinished(1000)) {
-              const auto at = QJsonDocument::fromJson(cursor.readAllStandardOutput()).object();
+            const QByteArray cursorRaw = WindowTargets::hyprlandQuery(
+                "j/cursorpos", {"-j", "cursorpos"}, 1000);
+            if (!cursorRaw.isEmpty()) {
+              const auto at = QJsonDocument::fromJson(cursorRaw).object();
               const QPointF point(at.value("x").toDouble(), at.value("y").toDouble());
               for (const auto &value : monitors) {
                 const auto m = value.toObject();
@@ -1657,20 +1666,14 @@ void Studio::acquireCapture(bool region, int monitor, bool repeat,
                                      .contains(point))
                   result.pointer = m.value("name").toString();
               }
-            } else {
-              cursor.kill();
-              cursor.waitForFinished();
             }
           }
-          result.screens =
-              Capture::freeze(requested, [grab](const QString &name,
-                                                QImage &image, QString &error) {
-                if (grab)
-                  return grab(name, image, error);
-                MonitorInfo info;
-                info.name = name;
-                return captureOutputSurface(info, image, error);
-              });
+          if (grab) {
+            result.screens = Capture::freeze(requested, grab);
+          } else {
+            captureOutputSurfaces(requested, result.screens.images,
+                                  result.screens.error);
+          }
           return result;
         }));
       });
