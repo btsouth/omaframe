@@ -441,6 +441,7 @@ private:
   // application are destroyed. The global pool otherwise outlives Qt's GUI
   // resources.
   QThreadPool m_previewPool;
+  QThreadPool m_ocrPool;
   QThreadPool m_draftPool;
   struct RenderCache {
     quint64 sourceRevision = 0;

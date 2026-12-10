@@ -184,4 +184,5 @@ private:
     int fontPx = 0;
   };
   mutable std::optional<CachedLabelDefaults> m_labelDefaults;
+  mutable quint64 m_labelDefaultsRevision = 0;
 };

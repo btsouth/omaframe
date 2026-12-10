@@ -181,6 +181,7 @@ Control placeControl(const QList<Display> &displays, const QString &captured,
 
 Studio::Studio(ImageStore *store, bool withDemo) : m_store(store) {
   m_previewPool.setMaxThreadCount(1);
+  m_ocrPool.setMaxThreadCount(2);
   m_draftPool.setMaxThreadCount(1);
   m_marks.setLockCheck([this] { return m_busy; });
   connect(&m_marks, &MarkDocument::edited, this, [this](bool modified) {
@@ -269,6 +270,7 @@ Studio::~Studio() {
   stopReading();
   m_latestGeneration->store(-1, std::memory_order_relaxed);
   m_previewPool.waitForDone();
+  m_ocrPool.waitForDone();
   m_draftPool.waitForDone();
 }
 QStringList Studio::monitors() const {
@@ -447,16 +449,19 @@ void Studio::scheduleRender() {
             watcher->deleteLater();
             if (generation != m_generation || result.cancelled || !result.cache)
               return;
-            m_renderCache = result.cache;
+            m_renderCache =
+                result.cache->error.isEmpty() ? result.cache : nullptr;
             m_store->put("source", result.cache->source);
             m_store->put("uncropped", result.cache->uncropped);
             m_store->put("preview", result.preview);
             if (thumbnails && result.thumbnails.size() == 9) {
               for (int i = 0; i < result.thumbnails.size(); ++i)
                 m_store->put(QString("style%1").arg(i), result.thumbnails[i]);
-              m_thumbsKey = {sourceRevision, editsRevision, options.padding,
-                             options.aspect, true};
-              m_thumbnailsStale = false;
+              if (result.cache->error.isEmpty()) {
+                m_thumbsKey = {sourceRevision, editsRevision, options.padding,
+                               options.aspect, true};
+                m_thumbnailsStale = false;
+              }
             }
             m_workingSize = result.cache->workingSize;
             m_previewCropBounds = result.cache->cropBounds;
@@ -545,8 +550,7 @@ void Studio::scheduleRender() {
             const Frame::Prepared fullPrepared =
                 Frame::prepare(working, built->edgeRoom, true);
             built->previewPrepared = Frame::scaledPrepared(fullPrepared, 1600);
-            built->thumbPrepared =
-                Frame::scaledPrepared(built->previewPrepared, 640);
+            built->thumbPrepared = Frame::scaledPrepared(fullPrepared, 640);
           }
           cache = std::move(built);
         }
@@ -2264,7 +2268,7 @@ void Studio::copyText() {
   // rendered marks, including redactions and blurs.
   // Rendering text uses GUI font resources, so join this worker before the
   // studio and GUI application are destroyed, just like preview rendering.
-  watcher->setFuture(QtConcurrent::run(&m_previewPool,
+  watcher->setFuture(QtConcurrent::run(&m_ocrPool,
       [image = m_original, edits = m_marks.edits(), cancel = m_copyTextCancel] {
         if (cancel->load())
           return std::optional<QString>{};

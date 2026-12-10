@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <new>
 #include <vector>
 
 namespace Frame {
@@ -425,6 +426,8 @@ static QImage shadowMask(QSize size, QRectF rect, double radius, int blur) {
   if (w <= 0 || h <= 0)
     return {};
   QImage img(size, QImage::Format_ARGB32_Premultiplied);
+  if (img.isNull())
+    return {};
   img.fill(Qt::transparent);
   {
     QPainter p(&img);
@@ -434,8 +437,16 @@ static QImage shadowMask(QSize size, QRectF rect, double radius, int blur) {
     p.drawRoundedRect(rect, radius, radius);
   }
   const int denom = blur * 2 + 1;
-  std::vector<uint8_t> src(size_t(w) * h);
-  std::vector<uint8_t> tmp(size_t(w) * h);
+  std::vector<uint8_t> src;
+  std::vector<uint8_t> tmp;
+  std::vector<int> colSum;
+  try {
+    src.resize(size_t(w) * h);
+    tmp.resize(size_t(w) * h);
+    colSum.resize(size_t(w));
+  } catch (const std::bad_alloc &) {
+    return {};
+  }
   for (int y = 0; y < h; ++y) {
     const auto *row = reinterpret_cast<const QRgb *>(img.constScanLine(y));
     uint8_t *dst = src.data() + size_t(y) * w;
@@ -462,7 +473,7 @@ static QImage shadowMask(QSize size, QRectF rect, double radius, int blur) {
       }
     }
     // Vertical pass: tmp -> src (row-major sliding sums for cache locality)
-    std::vector<int> colSum(w, 0);
+    std::fill(colSum.begin(), colSum.end(), 0);
     const int initEnd = std::min(blur, h - 1);
     for (int y = 0; y <= initEnd; ++y) {
       const uint8_t *inRow = tmp.data() + size_t(y) * w;
@@ -795,9 +806,12 @@ QImage compose(const Prepared &prepared, const Options &o, int maxEdge,
         sharedShadow->blur = blur;
         sharedShadow->mask = shadowMask(sz, sr, shadowRadius, blur);
       }
-      p.drawImage(result.rect(), sharedShadow->mask);
+      if (!sharedShadow->mask.isNull())
+        p.drawImage(result.rect(), sharedShadow->mask);
     } else {
-      p.drawImage(result.rect(), shadowMask(sz, sr, shadowRadius, blur));
+      const QImage mask = shadowMask(sz, sr, shadowRadius, blur);
+      if (!mask.isNull())
+        p.drawImage(result.rect(), mask);
     }
   }
   QPainterPath clip;

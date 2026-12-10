@@ -4,6 +4,7 @@
 #include <QLineF>
 #include <QPainter>
 #include <QSettings>
+#include <atomic>
 #include <cmath>
 
 void MarkDocument::reset(const QImage &base) {
@@ -50,8 +51,12 @@ int MarkDocument::newTextPixels() const {
   return std::clamp(
       qRound(std::min(m_base.width(), m_base.height()) * 0.06), 20, 64);
 }
+static std::atomic<quint64> g_labelDefaultsRevision{1};
+
 QVariantMap MarkDocument::labelDefaults() const {
-  if (!m_labelDefaults) {
+  const quint64 currentRevision =
+      g_labelDefaultsRevision.load(std::memory_order_acquire);
+  if (!m_labelDefaults || m_labelDefaultsRevision != currentRevision) {
     QSettings settings;
     settings.beginGroup("labels");
     auto color = [&settings](const QString &key, const QString &fallback) {
@@ -73,6 +78,7 @@ QVariantMap MarkDocument::labelDefaults() const {
         QStringList{"left", "center", "right"}.contains(align) ? align
                                                                : "center",
         pixels >= 8 && pixels <= 4096 ? pixels : 0};
+    m_labelDefaultsRevision = currentRevision;
   }
   return {{"color", m_labelDefaults->color},
           {"background", m_labelDefaults->background},
@@ -1169,6 +1175,7 @@ void MarkDocument::setLabelStyle(const QVariantMap &style) {
   settings.beginGroup("labels");
   for (auto it = fields.begin(); it != fields.end(); ++it)
     settings.setValue(it.key(), it.value());
+  g_labelDefaultsRevision.fetch_add(1, std::memory_order_release);
   m_labelDefaults.reset();
   // Default-only choices never dirty the current image or enter its undo history.
   if (modified) commit();
