@@ -36,7 +36,7 @@ std::optional<QVector<Word>> read(const QImage &image,
       std::clamp(std::min(QThread::idealThreadCount() / 2, height / 500), 1, 4);
   const int overlap = 200;
   struct Band {
-    int top = 0, from = 0, to = 0;
+    int top = 0, bottom = 0, from = 0, to = 0;
     std::unique_ptr<QProcess> process;
   };
   std::vector<Band> parts(bands);
@@ -44,6 +44,9 @@ std::optional<QVector<Word>> read(const QImage &image,
   environment.insert("OMP_THREAD_LIMIT", "1");
   const QString languages =
       qEnvironmentVariable("OMARCHY_OCR_LANGS", "eng").trimmed();
+  const QStringList args{"stdin", "stdout", "-l",
+                         languages.isEmpty() ? "eng" : languages, "--psm", "6",
+                         "tsv"};
   auto stop = [&parts] {
     for (Band &band : parts)
       if (band.process && band.process->state() != QProcess::NotRunning) {
@@ -51,22 +54,13 @@ std::optional<QVector<Word>> read(const QImage &image,
         band.process->waitForFinished();
       }
   };
+  // Launch all band processes up front so process startup overlaps across bands.
   for (int i = 0; i < bands; ++i) {
     Band &band = parts[i];
     band.from = i * height / bands;
     band.to = (i + 1) * height / bands;
     band.top = std::max(0, band.from - overlap);
-    const int bottom = std::min(height, band.to + overlap);
-    QByteArray input;
-    {
-      QBuffer buffer(&input);
-      buffer.open(QIODevice::WriteOnly);
-      if (!gray.copy(0, band.top, gray.width(), bottom - band.top)
-               .save(&buffer, "PGM")) {
-        stop();
-        return std::nullopt;
-      }
-    }
+    band.bottom = std::min(height, band.to + overlap);
     band.process = std::make_unique<QProcess>();
     band.process->setProcessEnvironment(environment);
     // Like a video export, reading stays out of the way of the desktop.
@@ -75,14 +69,25 @@ std::optional<QVector<Word>> read(const QImage &image,
     // One block of lines, like omarchy-capture-text. Automatic layout
     // reads aligned terminal output column by column and drops lines of
     // dashes, such as a private key's header.
-    band.process->start("tesseract",
-                        {"stdin", "stdout", "-l",
-                         languages.isEmpty() ? "eng" : languages, "--psm", "6",
-                         "tsv"});
+    band.process->start("tesseract", args);
+  }
+  const int width = gray.width();
+  for (int i = 0; i < bands; ++i) {
+    Band &band = parts[i];
     if (!band.process->waitForStarted(3000) || cancelled()) {
       stop();
       return std::nullopt;
     }
+    const int bandHeight = band.bottom - band.top;
+    const QByteArray header =
+        "P5\n" + QByteArray::number(width) + ' ' +
+        QByteArray::number(bandHeight) + "\n255\n";
+    QByteArray input;
+    input.reserve(header.size() + qsizetype(width) * bandHeight);
+    input.append(header);
+    for (int y = band.top; y < band.bottom; ++y)
+      input.append(reinterpret_cast<const char *>(gray.constScanLine(y)),
+                   width);
     // With no event loop, written data waits in QProcess until something
     // waits on it. Hand it all over now so the bands really run together.
     band.process->write(input);

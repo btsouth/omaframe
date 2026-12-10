@@ -42,18 +42,65 @@ class Scrollbar {
                      std::abs(qAlpha(a) - qAlpha(b))});
   }
 
-  static bool margin(const QImage &image, int x, int y) {
-    const QRgb color = image.pixel(x - 1, y);
+  static QRgb readRowPixel(const uchar *row, int x, QImage::Format fmt) {
+    switch (fmt) {
+    case QImage::Format_ARGB32:
+    case QImage::Format_ARGB32_Premultiplied:
+      return reinterpret_cast<const QRgb *>(row)[x];
+    case QImage::Format_RGB32:
+      return reinterpret_cast<const QRgb *>(row)[x] | 0xFF000000u;
+    case QImage::Format_RGB888: {
+      const uchar *p = row + qsizetype(x) * 3;
+      return qRgb(p[0], p[1], p[2]);
+    }
+    case QImage::Format_RGBA8888:
+    case QImage::Format_RGBA8888_Premultiplied: {
+      const uchar *p = row + qsizetype(x) * 4;
+      return qRgba(p[0], p[1], p[2], p[3]);
+    }
+    case QImage::Format_RGBX8888: {
+      const uchar *p = row + qsizetype(x) * 4;
+      return qRgb(p[0], p[1], p[2]);
+    }
+    default:
+      return 0;
+    }
+  }
+
+  static bool supportsFastScanline(QImage::Format fmt) {
+    return fmt == QImage::Format_ARGB32 ||
+           fmt == QImage::Format_ARGB32_Premultiplied ||
+           fmt == QImage::Format_RGB32 || fmt == QImage::Format_RGB888 ||
+           fmt == QImage::Format_RGBA8888 ||
+           fmt == QImage::Format_RGBA8888_Premultiplied ||
+           fmt == QImage::Format_RGBX8888;
+  }
+
+  static QImage ensureFastFormat(const QImage &image) {
+    return supportsFastScanline(image.format())
+               ? image
+               : image.convertToFormat(QImage::Format_ARGB32);
+  }
+
+  static bool marginRow(const uchar *row, QImage::Format fmt, int x) {
+    const QRgb color = readRowPixel(row, x - 1, fmt);
     for (int i = 2; i <= 24; ++i)
-      if (distance(image.pixel(x - i, y), color) > 2)
+      if (distance(readRowPixel(row, x - i, fmt), color) > 2)
         return false;
     return true;
   }
 
-  static std::optional<Track> find(const QImage &image) {
-    const int w = image.width(), h = image.height();
+  static std::optional<Track> find(const QImage &source) {
+    const int w = source.width(), h = source.height();
     if (w < 160 || h < 96)
       return {};
+    const QImage image = ensureFastFormat(source);
+    const QImage::Format fmt = image.format();
+    const qsizetype stride = image.bytesPerLine();
+    const uchar *bits = image.constBits();
+    auto pixelAt = [bits, stride, fmt](int x, int y) -> QRgb {
+      return readRowPixel(bits + qsizetype(y) * stride, x, fmt);
+    };
     // A window border can sit outside the track. It is retained verbatim.
     for (int inset = 0; inset <= 3; ++inset) {
       const int right = w - inset;
@@ -62,7 +109,7 @@ class Scrollbar {
       std::vector<QRgb> colors;
       colors.reserve(h);
       for (int y = 0; y < h; ++y)
-        colors.push_back(image.pixel(right - 1, y));
+        colors.push_back(pixelAt(right - 1, y));
       std::sort(colors.begin(), colors.end());
       QRgb color = 0;
       int most = 0;
@@ -80,9 +127,9 @@ class Scrollbar {
         int start = 0, top = 0, length = 0;
         for (int y = 0; y <= h; ++y) {
           const bool rail = y < h &&
-              distance(image.pixel(left, y), color) <= 3 &&
-              distance(image.pixel(right - 1, y), color) <= 3 &&
-              distance(image.pixel(left - 1, y), color) > 1;
+              distance(pixelAt(left, y), color) <= 3 &&
+              distance(pixelAt(right - 1, y), color) <= 3 &&
+              distance(pixelAt(left - 1, y), color) > 1;
           if (!rail) {
             if (y - start > length) {
               top = start;
@@ -97,10 +144,12 @@ class Scrollbar {
         start = top;
         for (int y = top; y <= top + length; ++y) {
           int ink = 0;
-          if (y < top + length)
+          if (y < top + length) {
+            const uchar *row = bits + qsizetype(y) * stride;
             for (int x = left + 1; x < right - 1; ++x)
-              if (distance(image.pixel(x, y), color) > 8)
+              if (distance(readRowPixel(row, x, fmt), color) > 8)
                 ++ink;
+          }
           if (ink < 3) {
             if (y - start > thumbLength) {
               thumbTop = start;
@@ -151,16 +200,21 @@ public:
 
 private:
   static std::optional<std::vector<QRgb>> background(
-      const QImage &image, const Track &t, int top, int bottom) {
+      const QImage &source, const Track &t, int top, int bottom) {
+    const QImage image = ensureFastFormat(source);
+    const QImage::Format fmt = image.format();
+    const qsizetype stride = image.bytesPerLine();
+    const uchar *bits = image.constBits();
     std::vector<QRgb> colors;
     colors.reserve(bottom - top);
     int decorated = 0;
     for (int y = top; y < bottom; ++y) {
-      if (distance(image.pixel(t.left, y), t.color) > 3 ||
-          distance(image.pixel(t.right - 1, y), t.color) > 3)
+      const uchar *row = bits + qsizetype(y) * stride;
+      if (distance(readRowPixel(row, t.left, fmt), t.color) > 3 ||
+          distance(readRowPixel(row, t.right - 1, fmt), t.color) > 3)
         return {};
-      QRgb color = image.pixel(t.left - 1, y);
-      if (!margin(image, t.left, y)) {
+      QRgb color = readRowPixel(row, t.left - 1, fmt);
+      if (!marginRow(row, fmt, t.left)) {
         // A mostly flat margin can contain a small decoration, such as the
         // Manual footer's pixel pattern. Use the nearby dominant background
         // for those few rows, never stretch the decoration into the gutter.
@@ -171,7 +225,7 @@ private:
         std::vector<QRgb> nearby;
         nearby.reserve(count);
         for (int x = t.left - count; x < t.left; ++x)
-          nearby.push_back(image.pixel(x, y));
+          nearby.push_back(readRowPixel(row, x, fmt));
         std::nth_element(nearby.begin(), nearby.begin() + count / 2, nearby.end());
         color = nearby[count / 2];
         if (std::count_if(nearby.begin(), nearby.end(), [&](QRgb p) {

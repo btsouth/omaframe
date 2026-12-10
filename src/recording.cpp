@@ -2,6 +2,7 @@
 #include "displays.hpp"
 #include "shortcuts.hpp"
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -38,9 +39,22 @@ static QByteArray command(const QString &program, const QStringList &args,
 }
 
 static QPair<QString, QString> defaultMonitor() {
-  const QString sink = QString::fromUtf8(command("pactl", {"get-default-sink"})).trimmed();
+  QProcess defaultSink, listSinks;
+  defaultSink.start("pactl", {"get-default-sink"});
+  listSinks.start("pactl", {"-f", "json", "list", "sinks"});
+  const QDeadlineTimer deadline(2500);
+  auto finish = [&deadline](QProcess &p) {
+    if (!p.waitForFinished(int(std::max<qint64>(1, deadline.remainingTime())))) {
+      p.kill();
+      p.waitForFinished(200);
+      return QByteArray();
+    }
+    return p.exitCode() == 0 ? p.readAllStandardOutput() : QByteArray();
+  };
+  const QString sink = QString::fromUtf8(finish(defaultSink)).trimmed();
+  const QByteArray sinksRaw = finish(listSinks);
   if (sink.isEmpty()) return {};
-  const auto sinks = QJsonDocument::fromJson(command("pactl", {"-f", "json", "list", "sinks"})).array();
+  const auto sinks = QJsonDocument::fromJson(sinksRaw).array();
   for (const auto &value : sinks) {
     const auto info = value.toObject();
     if (info.value("name").toString() == sink)
@@ -587,8 +601,40 @@ void Recorder::prepare(bool showSetup) {
           });
   watcher->setFuture(QtConcurrent::run([] {
     Result r;
+    // Start all independent environment probes concurrently instead of running
+    // seven subprocesses serially.
+    struct Probe {
+      std::unique_ptr<QProcess> process;
+      void start(const QString &program, const QStringList &args) {
+        process = std::make_unique<QProcess>();
+        process->start(program, args);
+      }
+      QByteArray finish(const QDeadlineTimer &deadline) {
+        if (!process)
+          return {};
+        const int remaining = int(std::max<qint64>(1, deadline.remainingTime()));
+        if (!process->waitForFinished(remaining)) {
+          process->kill();
+          process->waitForFinished(200);
+          return {};
+        }
+        return process->exitCode() == 0 ? process->readAllStandardOutput()
+                                        : QByteArray();
+      }
+    };
+    Probe monitorsProbe, sourcesProbe, defaultSourceProbe, defaultSinkProbe,
+        sinksProbe, pgrepProbe, bindsProbe;
+    monitorsProbe.start("hyprctl", {"-j", "monitors"});
+    sourcesProbe.start("pactl", {"-f", "json", "list", "sources"});
+    defaultSourceProbe.start("pactl", {"get-default-source"});
+    defaultSinkProbe.start("pactl", {"get-default-sink"});
+    sinksProbe.start("pactl", {"-f", "json", "list", "sinks"});
+    pgrepProbe.start("pgrep", {"-f", "^([^ ]*/)?gpu-screen-recorder( |$)"});
+    bindsProbe.start("hyprctl", {"-j", "binds"});
+    const QDeadlineTimer deadline(2500);
+
     auto monitors =
-        QJsonDocument::fromJson(command("hyprctl", {"-j", "monitors"})).array();
+        QJsonDocument::fromJson(monitorsProbe.finish(deadline)).array();
     QList<Displays::Info> infos;
     for (auto v : monitors) {
       auto o = v.toObject();
@@ -615,9 +661,8 @@ void Recorder::prepare(bool showSetup) {
       r.displays[i].label = names[i].label;
       r.displays[i].place = names[i].place;
     }
-    auto sources = QJsonDocument::fromJson(
-                       command("pactl", {"-f", "json", "list", "sources"}))
-                       .array();
+    auto sources =
+        QJsonDocument::fromJson(sourcesProbe.finish(deadline)).array();
     for (auto v : sources) {
       auto o = v.toObject();
       auto name = o.value("name").toString();
@@ -626,14 +671,26 @@ void Recorder::prepare(bool showSetup) {
             {"id", name}, {"label", o.value("description").toString(name)}});
     }
     r.defaultMic =
-        QString::fromUtf8(command("pactl", {"get-default-source"})).trimmed();
-    const auto monitor = defaultMonitor();
-    r.sink = monitor.first;
-    r.sinkLabel = monitor.second;
-    r.other = !command("pgrep", {"-f", "^([^ ]*/)?gpu-screen-recorder( |$)"})
-                   .isEmpty();
+        QString::fromUtf8(defaultSourceProbe.finish(deadline)).trimmed();
+    const QString defaultSink =
+        QString::fromUtf8(defaultSinkProbe.finish(deadline)).trimmed();
+    const QByteArray sinksRaw = sinksProbe.finish(deadline);
+    if (!defaultSink.isEmpty()) {
+      r.sink = defaultSink + ".monitor";
+      r.sinkLabel = defaultSink;
+      const auto sinks = QJsonDocument::fromJson(sinksRaw).array();
+      for (const auto &value : sinks) {
+        const auto info = value.toObject();
+        if (info.value("name").toString() == defaultSink) {
+          r.sink = info.value("monitor_source").toString(defaultSink + ".monitor");
+          r.sinkLabel = info.value("description").toString(defaultSink);
+          break;
+        }
+      }
+    }
+    r.other = !pgrepProbe.finish(deadline).isEmpty();
     const auto binds =
-        QJsonDocument::fromJson(command("hyprctl", {"-j", "binds"})).array();
+        QJsonDocument::fromJson(bindsProbe.finish(deadline)).array();
     r.stopKey = Shortcuts::omaframeKey(binds, Shortcuts::Action::Record);
     r.pauseKey = Shortcuts::omaframeKey(binds, Shortcuts::Action::Pause);
     return r;
