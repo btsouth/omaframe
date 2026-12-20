@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QLocalSocket>
 #include <QMargins>
+#include <QMutex>
 #include <QObject>
 #include <QProcess>
 #include <QRect>
@@ -23,6 +24,8 @@ struct Display {
   QString label, place;
   /** Space reserved by bars and panels, in logical pixels. */
   QMargins reserved;
+  /** Transformed physical buffer size of the display (for Wayland capture). */
+  QSize physicalSize;
 };
 struct Placement {
   QString display;
@@ -85,6 +88,7 @@ class Recorder final : public QObject {
   Q_PROPERTY(bool cursor READ cursor WRITE setCursor NOTIFY changed)
   Q_PROPERTY(bool suppressStartupPop READ suppressStartupPop WRITE setSuppressStartupPop NOTIFY changed)
   Q_PROPERTY(bool separateAudioTracks READ separateAudioTracks WRITE setSeparateAudioTracks NOTIFY changed)
+  Q_PROPERTY(bool recordPointerTelemetry READ recordPointerTelemetry WRITE setRecordPointerTelemetry NOTIFY changed)
   Q_PROPERTY(int countdown READ countdown WRITE setCountdown NOTIFY changed)
   Q_PROPERTY(QString targetLabel READ targetLabel NOTIFY changed)
   Q_PROPERTY(bool hasTarget READ hasTarget NOTIFY changed)
@@ -119,6 +123,7 @@ public:
   bool cursor() const { return m_cursor; }
   bool suppressStartupPop() const { return m_suppressStartupPop; }
   bool separateAudioTracks() const { return m_separateAudioTracks; }
+  bool recordPointerTelemetry() const { return m_recordPointerTelemetry; }
   int countdown() const { return m_countdown; }
   void setMicrophone(int);
   void setDesktopAudio(bool);
@@ -126,6 +131,7 @@ public:
   void setCursor(bool);
   void setSuppressStartupPop(bool);
   void setSeparateAudioTracks(bool);
+  void setRecordPointerTelemetry(bool);
   void setCountdown(int);
   QString targetLabel() const;
   bool hasTarget() const { return !m_capture.isEmpty(); }
@@ -217,13 +223,48 @@ private:
   QLocalSocket m_pauseSocket;
   QTimer m_pauseTimeout;
   std::unique_ptr<QTemporaryDir> m_controlDir;
+  struct SharedClock {
+    QMutex mutex;
+    bool recording = false;
+    qint64 accumulatedMs = 0;
+    QElapsedTimer segment;
+
+    void start(qint64 initialMs) {
+      QMutexLocker lock(&mutex);
+      accumulatedMs = initialMs;
+      recording = true;
+      segment.restart();
+    }
+    void pause() {
+      QMutexLocker lock(&mutex);
+      if (recording && segment.isValid()) {
+        accumulatedMs += segment.elapsed();
+        segment.invalidate();
+      }
+      recording = false;
+    }
+    void resume() {
+      QMutexLocker lock(&mutex);
+      recording = true;
+      segment.restart();
+    }
+    qint64 nowMs() {
+      QMutexLocker lock(&mutex);
+      if (!recording || !segment.isValid())
+        return -1;
+      return accumulatedMs + segment.elapsed();
+    }
+  };
+  std::shared_ptr<SharedClock> m_sharedClock = std::make_shared<SharedClock>();
   qint64 m_recordedMs = 0;
+  int m_expectedAudioTracks = 0;
   bool m_pausePending = false, m_pauseTarget = false, m_pauseSent = false;
   const bool m_barStop =
       !QStandardPaths::findExecutable("omarchy-shell").isEmpty();
   bool m_desktop = false, m_microphone = false, m_cursor = true, m_full = false;
   bool m_suppressStartupPop = false;
   bool m_separateAudioTracks = false;
+  bool m_recordPointerTelemetry = true;
   bool m_frameTimedOut = false;
   bool m_otherRecorder = false;
   bool m_showSetupWhenLoaded = true;

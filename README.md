@@ -70,14 +70,25 @@ the draft with your latest edits.
 Most screenshots don't need a new finish? Turn on **Skip the finish chooser**
 in Settings, next to **Save screenshots automatically**. Press Print Screen,
 click a window, drag an area or press F, and the screenshot is copied right
-away in Raw, without a frame, and saved too when automatic saving is on. The
-finish you picked in the chooser stays remembered for the chooser. The **Screenshot copied** notification confirms it; click it to change the
-finish, pin it or mark it up in the editor. The chooser's **Hide possible
-secrets** prompt is skipped as well, so look before you paste. Scrolling
-captures still end in the chooser, and if saving or copying fails the chooser
-opens with its retry. Settings can set up the optional **Ctrl+Print**
+away in Raw (or in your last finish when **Direct screenshots keep my last
+finish** is on), and saved too when automatic saving is on. The floating
+**Finish Card** appears in the opposite corner so you can drag the PNG straight
+into another app, switch finishes (click the arrows or hold Shift + scroll),
+pin it (Shift+click keeps the finish), hide detected secrets, open the editor,
+or move it to Trash. Turn off **Show the floating Finish Card after copying**
+in Settings to use the **Screenshot copied** desktop notification instead.
+Scrolling captures still end in the chooser, and if saving or copying fails the
+chooser opens with its retry. Settings can set up the optional **Ctrl+Print**
 shortcut, which always ends in the chooser. The setting is off by default and
 never changes your key bindings.
+
+You can also open any image already on your clipboard with **Paste** (`Ctrl+V`
+in the studio, or `omaframe --clipboard`). In the screenshot editor,
+**Highlight** snaps to text lines automatically (hold **Alt** for a free box),
+**Copy region text** (`Shift+T`) copies text from a dragged area, **Spotlight**
+(`S`) dims everything outside your focus area, and **Arrow** supports curved
+and double-headed arrows. The nine finishes include **Desktop** (derived from
+your current Omarchy wallpaper and theme colors) and **Ember**.
 
 Paste it anywhere. Crops, marks and redactions you made in the editor are kept
 either way. Click the **Screenshot copied** notification to open it in the
@@ -353,8 +364,20 @@ For scripts or custom keys, use `omaframe --pause-recording`,
 control only the current Omaframe recording and fail if it is not ready.
 Print and Alt+Print keep their existing behavior.
 
-There is no animated zoom yet. Marks on a video stay in place:
-they do not follow something that moves or scrolls.
+In the video editor, clips open Raw by default so copying and trimming stay
+instant. Press **F** or **1** to **9** (or open **Frame**) to wrap a video in
+any of Omaframe's finishes with aspect ratio and padding controls, cap output
+at 1080p, fit under 10 MB or 25 MB, grab the current paused frame into the
+screenshot editor, or hand off to **Omacut**. Camera overlays support
+Rectangle, Rounded, Squircle and Circle shapes with horizontal mirroring.
+Press **Z** to draw smooth **Zoom** regions (or click **Suggest zooms** when
+pointer path recording is enabled in recording setup), and press **S** for
+timed **Spotlight** cutouts. Turning on **Keep voice and computer sound on
+separate tracks** in recording setup unlocks a single **Mix** balance control
+with a timeline waveform and one-click undoable silence cuts; raw separate-track
+files play desktop audio only until mixed and exported in Omaframe.
+
+Marks on a video stay in place: they do not follow something that moves or scrolls.
 
 ## Uninstall
 

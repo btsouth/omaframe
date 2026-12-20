@@ -891,6 +891,16 @@ bool CaptureHistoryModel::action(int row, const QString &action,
     else if (action == "trash") {
       ok = QFile::moveToTrash(e.path);
       if (ok) {
+        // Also trash companion recording sidecars so deleted videos do not
+        // leave orphaned webcam, camera, pointer, or audio metadata behind.
+        if (e.kind == "Video") {
+          for (const QString &suffix :
+               {"-webcam.mp4", ".camera.json", ".pointer.json", ".audio.json"}) {
+            const QString companion = e.path + suffix;
+            if (QFileInfo::exists(companion) && !QFileInfo(companion).isSymLink())
+              QFile::moveToTrash(companion);
+          }
+        }
         if (e.draftId.isEmpty())
           removeRowInPlace(row);
         else

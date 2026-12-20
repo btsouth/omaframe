@@ -531,28 +531,41 @@ Item {
                 });
         }
         function onSilencesSuggested(ranges) {
-            if (!pane.editable || !ranges || ranges.length === 0)
+            if (!ranges || ranges.length === 0)
                 return;
-            pane.pause();
-            pane.pushUndo();
-            let merged = pane.cuts.slice();
-            for (const r of ranges) {
-                const s = Math.max(pane.clipStart, r.start);
-                const e = Math.min(pane.clipEnd, r.end);
-                if (e - s >= 0.1)
-                    merged.push({ start: s, end: e });
+            if (!pane.editable) {
+                pane.pendingSilences = ranges;
+                return;
             }
-            merged.sort((a, b) => a.start - b.start);
-            let compact = [];
-            for (const c of merged) {
-                if (compact.length > 0 && c.start <= compact[compact.length - 1].end + 0.05)
-                    compact[compact.length - 1].end = Math.max(compact[compact.length - 1].end, c.end);
-                else
-                    compact.push({ start: c.start, end: c.end });
-            }
-            pane.cuts = compact;
-            pane.clearSelection();
+            pane.applySuggestedSilences(ranges);
         }
+    }
+    property var pendingSilences: null
+    onEditableChanged: if (editable && pendingSilences) {
+        const pending = pendingSilences;
+        pendingSilences = null;
+        applySuggestedSilences(pending);
+    }
+    function applySuggestedSilences(ranges) {
+        let updated = pane.cuts.slice();
+        let addedAny = false;
+        for (const r of ranges) {
+            const s = Math.max(pane.clipStart, r.start);
+            const e = Math.min(pane.clipEnd, r.end);
+            if (e - s >= 0.1) {
+                const candidate = withCut(updated, s, e);
+                if (candidate.length <= 1000 && keptAfter(candidate) + 0.000001 >= 0.1) {
+                    updated = candidate;
+                    addedAny = true;
+                }
+            }
+        }
+        if (!addedAny)
+            return;
+        pane.pause();
+        pane.pushUndo();
+        pane.cuts = updated;
+        pane.clearSelection();
     }
 
     readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened || soundMenu.opened
@@ -1444,9 +1457,19 @@ Item {
                         }
                         ThemedSlider {
                             Layout.fillWidth: true
+                            Accessible.name: "Sound balance"
+                            Accessible.description: Math.abs(video.voiceBalance) < 0.05 ? "Balanced computer and voice" : (video.voiceBalance > 0 ? "More voice" : "More computer")
                             from: -1; to: 1; stepSize: 0.05
                             value: video.voiceBalance
-                            onMoved: video.voiceBalance = value
+                            property bool undoRecorded: false
+                            onPressedChanged: if (!pressed) undoRecorded = false
+                            onMoved: {
+                                if (!undoRecorded) {
+                                    pane.pushUndo();
+                                    undoRecorded = true;
+                                }
+                                video.voiceBalance = value;
+                            }
                         }
                         StudioButton {
                             Layout.fillWidth: true

@@ -86,7 +86,7 @@ public:
    *  that a single undo takes back. */
   void highlightAreas(const QVector<QRectF> &areas);
   /** Appends pre-timed zoom regions in a single undoable step. */
-  void addZoomRegions(const QVector<Frame::Edit> &regions);
+  int addZoomRegions(const QVector<Frame::Edit> &regions);
   Q_INVOKABLE void undo();
   Q_INVOKABLE void redo();
   Q_INVOKABLE void resetEdits();

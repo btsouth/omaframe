@@ -69,7 +69,7 @@ bool Video::validEditState(const QVariantMap &state) const {
   }
   return true;
 }
-bool Video::edited() const {
+bool Video::hasDraftEdits() const {
   if (m_source.isEmpty())
     return false;
   const double start = m_editState.value("clipStart", 0.0).toDouble();
@@ -80,9 +80,14 @@ bool Video::edited() const {
          start > 0.001 || end < m_duration - 0.001 ||
          m_editState.value("muted").toBool() ||
          !m_editState.value("cuts").toList().isEmpty() ||
-         cameraVisible || frameActive() || m_hasDualAudio ||
+         cameraVisible || frameActive() ||
          std::abs(m_voiceBalance) > 0.001 ||
          m_maxOutputHeight > 0 || m_targetSizeMb > 0;
+}
+bool Video::edited() const {
+  // Dual-track clips must still export through FFmpeg (fast video copy + audio
+  // mix) rather than sharing the raw two-track file where chat apps drop mic.
+  return hasDraftEdits() || m_hasDualAudio;
 }
 void Video::setEditState(const QVariantMap &state) {
   if (m_busy || m_source.isEmpty() || !validEditState(state) ||
@@ -111,12 +116,17 @@ bool Video::saveDraftNow() {
   const QString signature = m_editState.value("signature").toString();
   if (signature.isEmpty())
     return false;
-  const bool isEdited = edited() || !m_cameraSource.isEmpty();
+  const bool isEdited = hasDraftEdits() || !m_cameraSource.isEmpty();
   m_draftId = idFor(m_source);
   if (!isEdited) {
-    QFile::remove(directory() + "/" + m_draftId + ".json");
+    // Only delete a draft owned by this session so opening an untouched
+    // original recording never destroys an existing saved draft.
+    if (m_draftOwned) {
+      QFile::remove(directory() + "/" + m_draftId + ".json");
+      m_draftOwned = false;
+      refreshDrafts();
+    }
     m_draftSignature = signature;
-    refreshDrafts();
     emit changed();
     return true;
   }
@@ -141,7 +151,8 @@ bool Video::saveDraftNow() {
                              {"padding", m_framePadding},
                              {"maxOutputHeight", m_maxOutputHeight},
                              {"targetSizeMb", m_targetSizeMb},
-                             {"voiceBalance", m_voiceBalance}};
+                             {"voiceBalance", m_voiceBalance},
+                             {"dualAudio", m_hasDualAudio}};
   const QJsonObject document{
       {"version", 1},
       {"name", m_name},
@@ -164,6 +175,7 @@ bool Video::saveDraftNow() {
     emit changed();
     return false;
   }
+  m_draftOwned = true;
   m_draftSignature = signature;
   refreshDrafts();
   emit changed();
@@ -264,9 +276,14 @@ void Video::restorePendingDraft() {
     m_targetSizeMb = (targetMb == 10 || targetMb == 25) ? targetMb : 0;
     m_voiceBalance =
         std::clamp(frameObj.value("voiceBalance").toDouble(0.0), -1.0, 1.0);
+    // Preserve dual-track mixing role recorded in the draft even if the
+    // external .audio.json sidecar was removed or damaged after saving.
+    if (frameObj.value("dualAudio").toBool(false) && m_audioTracks == 2)
+      m_hasDualAudio = true;
     renderFramePreview();
   }
   setCameraLayout(doc.value("cameraLayout").toObject().toVariantMap());
+  m_draftOwned = true;
   m_draftSignature = state.value("signature").toString();
   m_saved = doc.value("savedPath").toString();
   if (!QFileInfo::exists(m_saved))
