@@ -255,6 +255,13 @@ static void removeAbandonedExports(const QString &directory) {
         file.lastModified() < cutoff)
       QFile::remove(file.absoluteFilePath());
   }
+  for (const auto &entry : QDir(directory).entryInfoList(
+           QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot |
+           QDir::NoSymLinks)) {
+    if (entry.fileName().startsWith(".omaframe-arec-part-") &&
+        entry.lastModified() < cutoff)
+      QDir(entry.absoluteFilePath()).removeRecursively();
+  }
 }
 
 void Video::ensureStartupMetadata() {
@@ -479,10 +486,10 @@ Video::~Video() {
   cancelWaveform();
   cancelSilenceDetect();
   saveDraftNow();
+  cancelClipboardProcess();
   if (m_arecCancel)
     m_arecCancel->store(true);
-  if (m_arecFuture.isRunning())
-    m_arecFuture.waitForFinished();
+  m_arecFuture.waitForFinished();
   if (m_encoder.state() != QProcess::NotRunning) {
     m_encoder.kill();
     m_encoder.waitForFinished(3000);
@@ -506,6 +513,8 @@ void Video::open(const QUrl &url) {
     double duration = 0;
     double frameRate = 60.0;
     double videoStartTime = 0.0;
+    double formatStartTime = 0.0;
+    int videoStreamIndex = 0;
     QString dimensions, error;
     QSize frameSize;
     int audioTracks = 0;
@@ -532,6 +541,8 @@ void Video::open(const QUrl &url) {
             m_duration = r.duration;
             m_frameRate = r.frameRate;
             m_videoStartTime = r.videoStartTime;
+            m_formatStartTime = r.formatStartTime;
+            m_videoStreamIndex = r.videoStreamIndex;
             m_dimensions = r.dimensions;
             m_frameSize = r.frameSize;
             m_framePreviewKey.clear();
@@ -552,8 +563,12 @@ void Video::open(const QUrl &url) {
             m_arecDir.clear();
             m_arecSummary.clear();
             m_arecTranscriptStatus.clear();
+            m_lastFlaggedArecDir.clear();
             m_arecSecretCount = 0;
             m_arecTotalSecrets = 0;
+            m_arecSecretHits.clear();
+            m_arecOcrComplete = false;
+            m_arecAutoCopied = false;
             m_progress = 0;
             m_status = "Edits are saved as a new file. " + m_name +
                        " stays as it is.";
@@ -610,6 +625,7 @@ void Video::open(const QUrl &url) {
     bool hasVideo = false;
     bool compatibleAudio = true;
     bool h264 = false;
+    int videoStreamsSeen = 0;
     for (const auto &value : doc.value("streams").toArray()) {
       const auto stream = value.toObject();
       const QString type = stream.value("codec_type").toString();
@@ -617,46 +633,53 @@ void Video::open(const QUrl &url) {
         ++r.audioTracks;
         compatibleAudio &= stream.value("codec_name").toString() == "aac";
       }
-      if (type == "video" && !hasVideo) {
-        hasVideo = true;
-        h264 = stream.value("codec_name").toString() == "h264";
-        r.frameSize = QSize(stream.value("width").toInt(),
-                            stream.value("height").toInt());
-        // FFmpeg and the player turn frames upright, so marks are placed on
-        // the upright picture. A quarter turn swaps its width and height.
-        int rotation = stream.value("tags").toObject().value("rotate").toString().toInt();
-        for (const auto &side : stream.value("side_data_list").toArray())
-          if (side.toObject().contains("rotation"))
-            rotation = side.toObject().value("rotation").toInt();
-        if (qAbs(rotation) % 180 == 90)
-          r.frameSize.transpose();
-        r.dimensions = QString("%1 × %2")
-                           .arg(r.frameSize.width())
-                           .arg(r.frameSize.height());
-        r.duration = stream.value("duration").toString().toDouble();
-        const double st = stream.value("start_time").toString().toDouble();
-        if (std::isfinite(st) && st > 0.0)
-          r.videoStartTime = st;
-        auto parseRate = [](const QString &rate) -> double {
-          const auto parts = rate.split('/');
-          if (parts.size() == 2) {
-            const double num = parts[0].toDouble(), den = parts[1].toDouble();
-            if (num > 0 && den > 0)
-              return num / den;
-          }
-          return rate.toDouble();
-        };
-        double fps = parseRate(stream.value("avg_frame_rate").toString());
-        if (!std::isfinite(fps) || fps < 1.0 || fps > 240.0)
-          fps = parseRate(stream.value("r_frame_rate").toString());
-        if (std::isfinite(fps) && fps >= 1.0 && fps <= 240.0)
-          r.frameRate = fps;
+      if (type == "video") {
+        if (!hasVideo) {
+          hasVideo = true;
+          r.videoStreamIndex = videoStreamsSeen;
+          h264 = stream.value("codec_name").toString() == "h264";
+          r.frameSize = QSize(stream.value("width").toInt(),
+                              stream.value("height").toInt());
+          // FFmpeg and the player turn frames upright, so marks are placed on
+          // the upright picture. A quarter turn swaps its width and height.
+          int rotation = stream.value("tags").toObject().value("rotate").toString().toInt();
+          for (const auto &side : stream.value("side_data_list").toArray())
+            if (side.toObject().contains("rotation"))
+              rotation = side.toObject().value("rotation").toInt();
+          if (qAbs(rotation) % 180 == 90)
+            r.frameSize.transpose();
+          r.dimensions = QString("%1 × %2")
+                             .arg(r.frameSize.width())
+                             .arg(r.frameSize.height());
+          r.duration = stream.value("duration").toString().toDouble();
+          const double st = stream.value("start_time").toString().toDouble();
+          if (std::isfinite(st) && st > 0.0)
+            r.videoStartTime = st;
+          auto parseRate = [](const QString &rate) -> double {
+            const auto parts = rate.split('/');
+            if (parts.size() == 2) {
+              const double num = parts[0].toDouble(), den = parts[1].toDouble();
+              if (num > 0 && den > 0)
+                return num / den;
+            }
+            return rate.toDouble();
+          };
+          double fps = parseRate(stream.value("avg_frame_rate").toString());
+          if (!std::isfinite(fps) || fps < 1.0 || fps > 240.0)
+            fps = parseRate(stream.value("r_frame_rate").toString());
+          if (std::isfinite(fps) && fps >= 1.0 && fps <= 240.0)
+            r.frameRate = fps;
+        }
+        ++videoStreamsSeen;
       }
     }
-    const double formatDuration =
-        doc.value("format").toObject().value("duration").toString().toDouble();
+    const auto formatObj = doc.value("format").toObject();
+    const double formatDuration = formatObj.value("duration").toString().toDouble();
     if (formatDuration > 0)
       r.duration = formatDuration;
+    const double formatStart = formatObj.value("start_time").toString().toDouble();
+    if (std::isfinite(formatStart) && formatStart > 0.0)
+      r.formatStartTime = formatStart;
     if (probe.exitCode() != 0 || !hasVideo || !std::isfinite(r.duration) ||
         r.duration < 0.1)
       r.error =
@@ -2375,11 +2398,67 @@ bool Video::copyFile(bool original) {
 }
 bool Video::copyGif() { return copyPath(m_gifSaved); }
 
+bool Video::canTranscribeAudio() const {
+  if (!m_localStt.available || m_audioTracks <= 0)
+    return false;
+  if (m_hasDualAudio && m_voiceBalance <= -0.99)
+    return false;
+  return true;
+}
+
+QString Video::transcribeAudioLabel() const {
+  if (!m_localStt.available)
+    return {};
+  const QString kind = m_hasDualAudio ? QString("voice") : QString("audio");
+  return QString("Transcribe %1 locally (%2)").arg(kind, m_localStt.backend);
+}
+
+void Video::refreshLocalStt() {
+  const auto detected = ArecExport::detectLocalStt();
+  if (detected.available != m_localStt.available ||
+      detected.backend != m_localStt.backend ||
+      detected.executable != m_localStt.executable ||
+      detected.modelPath != m_localStt.modelPath ||
+      detected.vadModelPath != m_localStt.vadModelPath) {
+    m_localStt = detected;
+    emit changed();
+  }
+}
+
+void Video::checkArecExists() {
+  if (!m_arecPath.isEmpty() && !QFileInfo::exists(m_arecPath)) {
+    m_arecPath.clear();
+    m_arecDir.clear();
+    m_arecSummary.clear();
+    m_arecTranscriptStatus.clear();
+    m_arecSecretCount = 0;
+    m_arecTotalSecrets = 0;
+    m_arecSecretHits.clear();
+    m_arecOcrComplete = false;
+    m_arecAutoCopied = false;
+    emit changed();
+  }
+}
+
+void Video::cancelClipboardProcess() {
+  if (!m_clipboardProcess)
+    return;
+  QProcess *proc = m_clipboardProcess;
+  m_clipboardProcess = nullptr;
+  proc->disconnect(this);
+  if (proc->state() != QProcess::NotRunning) {
+    proc->kill();
+    proc->waitForFinished(500);
+  }
+  proc->deleteLater();
+}
+
 void Video::exportArec(double start, double end, bool mute,
                        const QVariantList &removedRanges,
-                       bool includeTranscript) {
+                       bool includeTranscript, const QString &signature) {
   if (m_busy || m_source.isEmpty())
     return;
+  refreshLocalStt();
   if (!std::isfinite(start) || !std::isfinite(end) || start < 0 ||
       end > m_duration + 0.05 || end - start < 0.1) {
     m_status = "Choose a clip at least a tenth of a second long.";
@@ -2429,7 +2508,9 @@ void Video::exportArec(double start, double end, bool mute,
   req.title = QFileInfo(req.sourcePath).completeBaseName();
   req.outputDirectory = m_directory;
   req.duration = m_duration;
-  req.videoStartTime = m_videoStartTime;
+  req.timelineOrigin = m_formatStartTime;
+  req.videoStreamIndex = m_videoStreamIndex;
+  req.frameSize = m_frameSize;
   req.keptRanges = kept;
   req.edits = m_marks.edits();
   req.pointerTrack = m_pointerTrack;
@@ -2447,6 +2528,7 @@ void Video::exportArec(double start, double end, bool mute,
   m_exporting = true;
   m_cancelled = false;
   m_progress = 0.0;
+  m_arecAutoCopied = false;
   m_status = "Exporting for AI…";
   m_arecCancel = std::make_shared<std::atomic_bool>(false);
   const auto cancel = m_arecCancel;
@@ -2455,7 +2537,7 @@ void Video::exportArec(double start, double end, bool mute,
 
   auto *watcher = new QFutureWatcher<ArecExport::Result>(this);
   connect(watcher, &QFutureWatcher<ArecExport::Result>::finished, this,
-          [this, watcher, cancel, sourceGen] {
+          [this, watcher, cancel, sourceGen, signature] {
             const ArecExport::Result r = watcher->result();
             watcher->deleteLater();
             if (m_arecCancel == cancel)
@@ -2466,41 +2548,74 @@ void Video::exportArec(double start, double end, bool mute,
               emit changed();
               return;
             }
-            if (r.cancelled || m_cancelled) {
-              m_status = "AI export cancelled. Your recording is unchanged.";
-              emit changed();
-              emit exportFailed();
-              return;
-            }
+            // Once the worker atomically published the bundle (`r.ok`), honor
+            // that commit rather than reporting cancelled while leaving files
+            // behind on disk.
             if (!r.ok) {
-              m_status = r.error.isEmpty()
-                             ? "Could not export the AI recording bundle."
-                             : r.error;
+              if (r.cancelled || m_cancelled) {
+                m_status = "AI export cancelled. Your recording is unchanged.";
+              } else {
+                m_status = r.error.isEmpty()
+                               ? "Could not export the AI recording bundle."
+                               : r.error;
+              }
               emit changed();
               emit exportFailed();
               return;
             }
             m_progress = 1.0;
+            // If an earlier export of this recording had flagged secrets and
+            // this new export is clean with full OCR coverage, remove the old
+            // unredacted bundle so it does not linger beside the clean copy.
+            if (r.secretFrameCount == 0 && r.ocrComplete &&
+                !m_lastFlaggedArecDir.isEmpty() &&
+                m_lastFlaggedArecDir != r.bundleDir &&
+                QFileInfo(m_lastFlaggedArecDir).isDir()) {
+              QDir(m_lastFlaggedArecDir).removeRecursively();
+              m_lastFlaggedArecDir.clear();
+            }
+            if (r.secretFrameCount > 0)
+              m_lastFlaggedArecDir = r.bundleDir;
+
             m_arecPath = r.arecPath;
             m_arecDir = r.bundleDir;
             m_arecSummary = r.summary;
             m_arecSecretCount = r.secretFrameCount;
             m_arecTotalSecrets = r.totalSecretCount;
+            m_arecOcrComplete = r.ocrComplete;
             m_arecTranscriptStatus = r.transcriptStatus;
+            m_arecSecretHits.clear();
+            for (const auto &hit : r.secretHits) {
+              m_arecSecretHits.append(QVariantMap{
+                  {"label", hit.label},
+                  {"sourceSec", hit.sourceSec},
+                  {"count", hit.count},
+              });
+            }
+
             if (r.secretFrameCount > 0) {
-              m_status = QString("Exported %1, but OCR spotted possible secrets "
-                                 "in %2 frame%3. Review before sharing.")
+              m_arecAutoCopied = false;
+              m_status = QString("Exported %1, but OCR spotted %2 possible "
+                                 "secret%3 in %4 frame%5. Review before sharing.")
                              .arg(QFileInfo(m_arecDir).fileName())
+                             .arg(r.totalSecretCount)
+                             .arg(r.totalSecretCount == 1 ? "" : "s")
                              .arg(r.secretFrameCount)
                              .arg(r.secretFrameCount == 1 ? "" : "s");
               emit changed();
+            } else if (!r.ocrComplete) {
+              m_arecAutoCopied = false;
+              m_status = QString("Saved %1 · %2. Automatic secret check was "
+                                 "incomplete; review before sharing.")
+                             .arg(QFileInfo(m_arecDir).fileName(), r.summary);
+              emit changed();
             } else {
-              const QString note =
-                  QString("Saved %1 · %2. Path copied for your agent.")
-                      .arg(QFileInfo(m_arecDir).fileName(), r.summary);
-              copyPlainText(m_arecPath, note);
+              m_arecAutoCopied = false;
+              m_status = QString("Saved %1 · %2.")
+                             .arg(QFileInfo(m_arecDir).fileName(), r.summary);
+              emit changed();
             }
-            emit arecExported(QUrl::fromLocalFile(m_arecPath));
+            emit arecExported(QUrl::fromLocalFile(m_arecPath), signature);
           });
 
   m_arecFuture = QtConcurrent::run([this, req, cancel]() {
@@ -2522,35 +2637,76 @@ void Video::exportArec(double start, double end, bool mute,
   watcher->setFuture(m_arecFuture);
 }
 
-bool Video::copyPlainText(const QString &text, const QString &successMessage) {
-  QProcess clipboard;
-  clipboard.start("wl-copy", {"--type", "text/plain;charset=utf-8"});
-  const bool started = clipboard.waitForStarted(3000);
-  if (started) {
-    clipboard.write(text.toUtf8());
-    clipboard.closeWriteChannel();
+bool Video::copyPlainTextAsync(const QString &text,
+                               const QString &successMessage) {
+  cancelClipboardProcess();
+  auto *proc = new QProcess(this);
+  m_clipboardProcess = proc;
+  auto *timer = new QTimer(proc);
+  timer->setSingleShot(true);
+  connect(timer, &QTimer::timeout, proc, [this, proc] {
+    if (proc->state() != QProcess::NotRunning)
+      proc->kill();
+    if (m_clipboardProcess == proc) {
+      m_clipboardProcess = nullptr;
+      m_arecAutoCopied = false;
+      m_status = "The AI bundle is saved, but updating the clipboard timed "
+                 "out. Check that wl-clipboard is installed.";
+      emit changed();
+    }
+  });
+  connect(proc, &QProcess::errorOccurred, this,
+          [this, proc](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart && m_clipboardProcess == proc) {
+              m_clipboardProcess = nullptr;
+              m_arecAutoCopied = false;
+              m_status = "The AI bundle is saved, but wl-copy could not start. "
+                         "Check that wl-clipboard is installed.";
+              emit changed();
+              proc->deleteLater();
+            }
+          });
+  connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+          [this, proc, timer, successMessage](int code,
+                                              QProcess::ExitStatus status) {
+            timer->stop();
+            const bool active = (m_clipboardProcess == proc);
+            if (active)
+              m_clipboardProcess = nullptr;
+            proc->deleteLater();
+            if (!active)
+              return;
+            const bool ok = (status == QProcess::NormalExit && code == 0);
+            m_arecAutoCopied = ok;
+            m_status = ok ? successMessage
+                          : "The AI bundle is saved, but the clipboard could "
+                            "not be updated. Check that wl-clipboard is "
+                            "installed.";
+            emit changed();
+          });
+  proc->start("wl-copy", {"--type", "text/plain;charset=utf-8"});
+  if (!proc->waitForStarted(1500)) {
+    cancelClipboardProcess();
+    m_arecAutoCopied = false;
+    m_status = "The AI bundle is saved, but wl-copy could not start. Check "
+               "that wl-clipboard is installed.";
+    emit changed();
+    return false;
   }
-  const bool copied = started && clipboard.waitForFinished(5000) &&
-                      clipboard.exitStatus() == QProcess::NormalExit &&
-                      clipboard.exitCode() == 0;
-  if (clipboard.state() != QProcess::NotRunning) {
-    clipboard.kill();
-    clipboard.waitForFinished();
-  }
-  m_status = copied ? successMessage
-                    : "The AI bundle is saved, but the clipboard could not be "
-                      "updated. Check that wl-clipboard is installed.";
-  emit changed();
-  return copied;
+  proc->write(text.toUtf8());
+  proc->closeWriteChannel();
+  timer->start(4000);
+  return true;
 }
 
 bool Video::copyArecPath() {
   if (m_arecPath.isEmpty() || !QFileInfo::exists(m_arecPath)) {
+    checkArecExists();
     m_status = "The AI recording bundle is missing, so it could not be copied.";
     emit changed();
     return false;
   }
-  return copyPlainText(
+  return copyPlainTextAsync(
       m_arecPath,
       QFileInfo(m_arecDir).fileName() +
           "/recording.arec path is on the clipboard.");
@@ -2558,6 +2714,7 @@ bool Video::copyArecPath() {
 
 bool Video::copyArecPrompt() {
   if (m_arecPath.isEmpty() || !QFileInfo::exists(m_arecPath)) {
+    checkArecExists();
     m_status = "The AI recording bundle is missing, so it could not be copied.";
     emit changed();
     return false;
@@ -2566,7 +2723,7 @@ bool Video::copyArecPrompt() {
       QString("Read this screen recording bundle and inspect its key-moment "
               "frames before acting:\n%1")
           .arg(m_arecPath);
-  return copyPlainText(
+  return copyPlainTextAsync(
       prompt,
       "Copied agent prompt with " + QFileInfo(m_arecDir).fileName() +
           "/recording.arec.");

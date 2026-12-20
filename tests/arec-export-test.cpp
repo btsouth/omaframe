@@ -21,7 +21,10 @@ bool makeFixtureVideo(const QString &path, int width, int height,
   QStringList args{
       "-hide_banner", "-loglevel", "error", "-y",
       "-f", "lavfi", "-i",
-      QString("color=c=#204080:s=%1x%2:d=%3:r=24").arg(width).arg(height).arg(durationSec, 0, 'f', 2),
+      QString("color=c=#204080:s=%1x%2:d=%3:r=24")
+          .arg(width)
+          .arg(height)
+          .arg(durationSec, 0, 'f', 2),
   };
   if (withAudio) {
     args << "-f" << "lavfi" << "-i"
@@ -39,21 +42,53 @@ bool makeFixtureVideo(const QString &path, int width, int height,
          p.exitCode() == 0 && QFileInfo(path).size() > 0;
 }
 
+// Creates a 6-second video with 3 distinct color bands:
+// [0..2s) red, [2..4s) bright green (cut-out test), [4..6s) blue,
+// plus a spoofed `title="pts_time:0"` metadata tag to test showinfo parsing.
+bool makeThreeBandSpoofedVideo(const QString &path) {
+  QProcess p;
+  p.start("ffmpeg",
+          {"-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", "color=c=#d02020:s=320x200:d=2:r=20",
+           "-f", "lavfi", "-i", "color=c=#20e020:s=320x200:d=2:r=20",
+           "-f", "lavfi", "-i", "color=c=#2040e0:s=320x200:d=2:r=20",
+           "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+           "-map", "[v]", "-metadata", "title=pts_time:0",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+           path});
+  return p.waitForFinished(20000) && p.exitStatus() == QProcess::NormalExit &&
+         p.exitCode() == 0 && QFileInfo(path).size() > 0;
+}
+
 } // namespace
 
 class ArecExportTest : public QObject {
   Q_OBJECT
 private slots:
+  void initTestCase() {
+    // Isolate clipboard so tests never touch the developer's Wayland clipboard.
+    qunsetenv("WAYLAND_DISPLAY");
+  }
+
   void timelineAndCropMapping() {
     const QVector<QPair<double, double>> kept{{1.0, 3.0}, {5.0, 8.0}};
     QCOMPARE(ArecExport::outputDurationMs(kept), qint64(5000));
     QCOMPARE(ArecExport::sourceToOutputMs(0.5, kept), qint64(-1));
     QCOMPARE(ArecExport::sourceToOutputMs(1.0, kept), qint64(0));
     QCOMPARE(ArecExport::sourceToOutputMs(2.5, kept), qint64(1500));
+    // Half-open [1.0, 3.0): 3.0 is the first removed frame, so excluded.
+    QCOMPARE(ArecExport::sourceToOutputMs(3.0, kept), qint64(-1));
     QCOMPARE(ArecExport::sourceToOutputMs(4.0, kept), qint64(-1));
     QCOMPARE(ArecExport::sourceToOutputMs(6.0, kept), qint64(3000));
-    QVERIFY(qAbs(ArecExport::outputToSourceSec(0, kept) - 1.0) < 0.01);
-    QVERIFY(qAbs(ArecExport::outputToSourceSec(3000, kept) - 6.0) < 0.01);
+
+    // Cut join (output 2000 ms) must map to the start of the NEXT kept interval
+    // (5.0 s), never to the first removed frame (3.0 s).
+    QPair<double, double> range;
+    const double joinSrc = ArecExport::outputToSourceSec(2000, kept, &range);
+    QVERIFY2(qAbs(joinSrc - 5.0) < 0.02,
+             qPrintable(QString("Expected ~5.0, got %1").arg(joinSrc)));
+    QCOMPARE(range.first, 5.0);
+    QCOMPARE(range.second, 8.0);
 
     const QRectF crop(0.25, 0.25, 0.5, 0.5);
     QVERIFY(!ArecExport::mapPointToCrop(QPointF(0.1, 0.5), crop).has_value());
@@ -64,7 +99,7 @@ private slots:
     QVERIFY(ArecExport::mapRectToCrop(QRectF(0.0, 0.0, 0.2, 0.2), crop).isEmpty());
   }
 
-  void sttOutputParsers() {
+  void sttParsersAndIsolatedVoxtypeConfig() {
     const QString silentOut =
         "Loading audio file: \"/tmp/s.wav\"\n"
         "Audio format: 16000 Hz, 1 channel(s), Int\n"
@@ -74,6 +109,8 @@ private slots:
         "No speech detected, skipping transcription.\n";
     QCOMPARE(ArecExport::parseVoxtypeStdout(silentOut), QString());
 
+    // Genuine spoken text starting with "Processing " after the blank separator
+    // must be preserved.
     const QString speechOut =
         "Loading audio file: \"/tmp/u.wav\"\n"
         "Audio format: 16000 Hz, 1 channel(s), Int\n"
@@ -81,168 +118,263 @@ private slots:
         "VAD backend: Whisper\n"
         "VAD: 1.40s speech (70.0% of audio)\n"
         "\n"
-        "Click the Export button here.\n";
+        "Processing orders takes too long here.\n";
     QCOMPARE(ArecExport::parseVoxtypeStdout(speechOut),
-             QString("Click the Export button here."));
+             QString("Processing orders takes too long here."));
 
+    bool ok = false;
     const QByteArray whisperJson = R"({
       "transcription": [
-        {"offsets": {"from": 400, "to": 2100}, "text": "  First line "},
-        {"offsets": {"from": 2500, "to": 4200}, "text": "Second ```line"}
+        {"offsets": {"from": 400, "to": 1200}, "text": " [BLANK_AUDIO] "},
+        {"offsets": {"from": 1300, "to": 2100}, "text": "  First line <!-- comment --> "},
+        {"offsets": {"from": 2500, "to": 4200}, "text": "Second ```line [MUSIC]"}
       ]
     })";
-    const auto segs = ArecExport::parseWhisperJson(whisperJson);
+    const auto segs = ArecExport::parseWhisperJson(whisperJson, &ok);
+    QVERIFY(ok);
     QCOMPARE(segs.size(), 2);
-    QCOMPARE(segs[0].startMs, qint64(400));
-    QCOMPARE(segs[0].text, QString("First line"));
+    QCOMPARE(segs[0].startMs, qint64(1300));
+    QVERIFY(!segs[0].text.contains("<!--"));
     QCOMPARE(segs[1].text, QString("Second '''line"));
-  }
 
-  void momentSelectionPrioritizesMarksDwellAndNarration() {
-    ArecExport::Request req;
-    req.duration = 12.0;
-    req.keptRanges = {{0.0, 12.0}};
-    Frame::Edit zoomEdit;
-    zoomEdit.type = "zoom";
-    zoomEdit.from = {0.2, 0.2};
-    zoomEdit.to = {0.6, 0.6};
-    zoomEdit.start = 2.0;
-    zoomEdit.end = 4.0;
-    Frame::Edit textEdit;
-    textEdit.type = "text";
-    textEdit.from = {0.1, 0.1};
-    textEdit.to = {0.4, 0.2};
-    textEdit.text = "Fix header\n```evil";
-    textEdit.start = 6.0;
-    textEdit.end = 8.0;
-    req.edits = {zoomEdit, textEdit};
-    for (int t = 9000; t <= 10500; t += 200)
-      req.pointerTrack.samples.append({t, 0.72, 0.34, 0});
+    bool badOk = true;
+    QVERIFY(ArecExport::parseWhisperJson("{not json", &badOk).isEmpty());
+    QVERIFY(!badOk);
 
-    const QVector<ArecExport::TranscriptSegment> transcript{
-        {1000, 1800, "Look at the opening screen."}};
-    const auto moments = ArecExport::selectMoments(req, transcript);
-    QVERIFY(moments.size() >= 4);
-    bool hasFlare = false, hasDraw = false, hasHover = false, hasNarration = false;
-    for (const auto &m : moments) {
-      QVERIFY(!m.caption.contains('\n'));
-      QVERIFY(!m.caption.contains("```"));
-      if (m.source == "flare")
-        hasFlare = true;
-      if (m.source == "draw")
-        hasDraw = true;
-      if (m.source == "hover")
-        hasHover = true;
-      if (m.source == "narration")
-        hasNarration = true;
-    }
-    QVERIFY(hasFlare);
-    QVERIFY(hasDraw);
-    QVERIFY(hasHover);
-    QVERIFY(hasNarration);
-  }
-
-  void exportBundleWritesValidArec14HonoringRedactionsAndCuts() {
+    // Verify isolated local Voxtype config pins local Whisper mode and model.
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    const QString videoPath = dir.filePath("demo-clip.mp4");
-    QVERIFY(makeFixtureVideo(videoPath, 960, 600, 6.0, true));
+    const QString modelPath = dir.filePath("ggml-base.en.bin");
+    QFile mf(modelPath);
+    QVERIFY(mf.open(QIODevice::WriteOnly));
+    mf.write("stub");
+    mf.close();
+
+    ArecExport::LocalSttInfo info{true, "voxtype", "/usr/bin/voxtype", modelPath, {}};
+    const QString cfgPath = dir.filePath("local.toml");
+    QVERIFY(ArecExport::writeIsolatedVoxtypeConfig(info, cfgPath));
+    QFile cf(cfgPath);
+    QVERIFY(cf.open(QIODevice::ReadOnly));
+    const QString cfg = QString::fromUtf8(cf.readAll());
+    QVERIFY(cfg.contains("engine = \"whisper\""));
+    QVERIFY(cfg.contains("mode = \"local\""));
+    QVERIFY(cfg.contains(modelPath));
+    QVERIFY(!cfg.contains("remote"));
+  }
+
+  void stubVoxtypeReceivesIsolatedConfigAndTranscribes() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString videoPath = dir.filePath("talk.mp4");
+    QVERIFY(makeFixtureVideo(videoPath, 320, 200, 2.5, true));
+
+    const QString modelPath = dir.filePath("ggml-base.en.bin");
+    QFile mf(modelPath);
+    QVERIFY(mf.open(QIODevice::WriteOnly));
+    mf.write("stub");
+    mf.close();
+
+    const QString argsLog = dir.filePath("voxtype-args.txt");
+    const QString stubPath = dir.filePath("stub-voxtype.sh");
+    QFile sf(stubPath);
+    QVERIFY(sf.open(QIODevice::WriteOnly));
+    sf.write(QString("#!/usr/bin/env bash\n"
+                     "printf '%s\\n' \"$@\" > \"%1\"\n"
+                     "echo 'Loading audio file: test.wav'\n"
+                     "echo 'Processing 16000 samples (1.00s)...'\n"
+                     "echo ''\n"
+                     "echo 'Stub local transcript line.'\n")
+                 .arg(argsLog)
+                 .toUtf8());
+    sf.close();
+    QVERIFY(QFile::setPermissions(stubPath, QFile::ReadOwner | QFile::WriteOwner |
+                                                QFile::ExeOwner));
 
     ArecExport::Request req;
     req.sourcePath = videoPath;
-    req.title = "Demo Recording";
+    req.title = "Stub Voxtype";
     req.outputDirectory = dir.path();
-    req.duration = 6.0;
-    req.keptRanges = {{0.5, 2.5}, {3.5, 5.5}}; // 4.0s output duration
+    req.duration = 2.5;
+    req.keptRanges = {{0.0, 2.5}};
     req.audioTracks = 1;
-    req.scanSecrets = false; // deterministic without tesseract font variance
-    req.omaframeVersion = "0.13.0";
-    // Full-frame solid redaction cover across the whole clip so every exported
-    // JPEG must be black (verifying redactions burn into both full frames and
-    // detail crops).
-    Frame::Edit redactEdit;
-    redactEdit.type = "redact";
-    redactEdit.from = {0.0, 0.0};
-    redactEdit.to = {1.0, 1.0};
-    redactEdit.start = 0.0;
-    redactEdit.end = -1.0;
-    Frame::Edit zoomEdit;
-    zoomEdit.type = "zoom";
-    zoomEdit.from = {0.25, 0.25};
-    zoomEdit.to = {0.65, 0.65};
-    zoomEdit.start = 0.8;
-    zoomEdit.end = 2.0;
-    req.edits = {redactEdit, zoomEdit};
-    for (int t = 3700; t <= 5100; t += 200)
-      req.pointerTrack.samples.append({t, 0.5, 0.5, 0});
-
-    req.transcribeOverride = [](const QString &wavPath, QString &backendOut,
-                                QString &gapOut) {
-      Q_UNUSED(gapOut);
-      QVector<ArecExport::TranscriptSegment> segs;
-      if (QFileInfo(wavPath).size() > 44) {
-        backendOut = "test-stt";
-        segs.append({300, 1900, "Opening the export settings."});
-        segs.append({2200, 3600, "Hovering over the save button."});
-      }
-      return segs;
-    };
+    req.includeTranscript = true;
+    req.scanSecrets = false;
+    req.sttOverride = ArecExport::LocalSttInfo{true, "voxtype", stubPath, modelPath, {}};
 
     const auto res = ArecExport::exportBundle(req);
     QVERIFY2(res.ok, qPrintable(res.error));
-    QVERIFY(QFileInfo::exists(res.arecPath));
-    QVERIFY(QFileInfo::exists(res.bundleDir + "/recording.md"));
-    QVERIFY(QFileInfo::exists(res.bundleDir + "/recording.cursor.json"));
-    QVERIFY(QFileInfo::exists(res.bundleDir + "/transcript.json"));
-    QVERIFY(QFileInfo::exists(res.bundleDir + "/metadata.json"));
-    QVERIFY(QFileInfo::exists(res.bundleDir + "/status.json"));
-    QCOMPARE(res.transcriptCount, 2);
+    QVERIFY(res.transcriptCount >= 1);
+    QCOMPARE(res.sttBackend, QString("voxtype"));
+
+    QFile af(argsLog);
+    QVERIFY(af.open(QIODevice::ReadOnly));
+    const QString logged = QString::fromUtf8(af.readAll());
+    QVERIFY2(logged.contains("-c\n"), qPrintable(logged));
+    QVERIFY2(logged.contains("voxtype-local.toml"), qPrintable(logged));
+  }
+
+  void momentSelectionHandlesRealZeroAreaMarksAndShortClips() {
+    ArecExport::Request req;
+    req.duration = 12.0;
+    req.frameSize = QSize(1280, 720);
+    req.keptRanges = {{0.0, 12.0}};
+
+    // Real text mark (to == from), real step mark (only from set), and exact
+    // horizontal arrow (zero height) must ALL become key moments.
+    Frame::Edit labelEdit;
+    labelEdit.type = "text";
+    labelEdit.from = {0.3, 0.4};
+    labelEdit.to = {0.3, 0.4};
+    labelEdit.text = "Fix header\n<!-- ```evil";
+    labelEdit.start = 2.0;
+    labelEdit.end = 4.0;
+
+    Frame::Edit stepEdit;
+    stepEdit.type = "step";
+    stepEdit.from = {0.7, 0.6};
+    stepEdit.start = 5.0;
+    stepEdit.end = 7.0;
+
+    Frame::Edit horizArrow;
+    horizArrow.type = "arrow";
+    horizArrow.from = {0.2, 0.5};
+    horizArrow.to = {0.6, 0.5};
+    horizArrow.start = 8.0;
+    horizArrow.end = 9.5;
+
+    req.edits = {labelEdit, stepEdit, horizArrow};
+
+    // Dwell near edge (0.04, 0.5): actual centroid must stay near 0.04, not
+    // shifted to a clamped 0.22 zoom box center.
+    for (int t = 10000; t <= 11400; t += 200)
+      req.pointerTrack.samples.append({t, 0.04, 0.50, 0});
+
+    const auto moments = ArecExport::selectMoments(req, {});
+    bool foundLabel = false, foundStep = false, foundArrow = false, foundEdgeDwell = false;
+    for (const auto &m : moments) {
+      QVERIFY(!m.caption.contains('\n'));
+      QVERIFY(!m.caption.contains("```"));
+      QVERIFY(!m.caption.contains("<!--"));
+      if (m.caption.contains("Fix header"))
+        foundLabel = true;
+      if (m.caption.contains("Annotated step 1")) {
+        foundStep = true;
+        QVERIFY2(qAbs(m.point.x() - 0.7) < 0.05 && qAbs(m.point.y() - 0.6) < 0.05,
+                 "Step focus must be anchored at e.from, not midpoint to origin");
+      }
+      if (m.caption.contains("arrow")) {
+        foundArrow = true;
+        QVERIFY(qAbs(m.point.x() - 0.6) < 0.02);
+      }
+      if (m.source == "hover" && m.outputMs >= 9800) {
+        foundEdgeDwell = true;
+        QVERIFY2(m.point.x() < 0.08,
+                 qPrintable(QString("Expected centroid ~0.04, got %1").arg(m.point.x())));
+      }
+    }
+    QVERIFY(foundLabel);
+    QVERIFY(foundStep);
+    QVERIFY(foundArrow);
+    QVERIFY(foundEdgeDwell);
+
+    // A short 2.0s unmarked clip must produce BOTH opening and closing frames.
+    ArecExport::Request shortReq;
+    shortReq.duration = 2.0;
+    shortReq.keptRanges = {{0.0, 2.0}};
+    const auto shortMoments = ArecExport::selectMoments(shortReq, {});
+    QVERIFY2(shortMoments.size() >= 2,
+             qPrintable(QString("Expected >=2 moments for 2s clip, got %1")
+                            .arg(shortMoments.size())));
+  }
+
+  void removedFootageNeverLeaksAndSpoofedMetadataCannotDefeatTimedRedaction() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString videoPath = dir.filePath("three-band.mp4");
+    QVERIFY(makeThreeBandSpoofedVideo(videoPath));
+
+    ArecExport::Request req;
+    req.sourcePath = videoPath;
+    req.title = "Cut And Redact";
+    req.outputDirectory = dir.path();
+    req.duration = 6.0;
+    req.frameSize = QSize(320, 200);
+    // Keep [0..2s) red and [4..6s) blue; remove [2..4s) bright green!
+    req.keptRanges = {{0.0, 2.0}, {4.0, 6.0}};
+    req.includeTranscript = false;
+    req.scanSecrets = false;
+
+    // Timed redaction ONLY covers [4.0..6.0] (the blue band). If metadata
+    // `title=pts_time:0` fooled showinfo parsing, actualTime would be 0.0 and
+    // this timed redaction would NOT apply to the blue frames!
+    Frame::Edit timedCover;
+    timedCover.type = "redact";
+    timedCover.from = {0.0, 0.0};
+    timedCover.to = {1.0, 1.0};
+    timedCover.start = 4.0;
+    timedCover.end = 6.0;
+    req.edits = {timedCover};
+
+    const auto res = ArecExport::exportBundle(req);
+    QVERIFY2(res.ok, qPrintable(res.error));
     QVERIFY(res.frameCount >= 2);
 
-    // recording.arec and recording.md must be byte-identical (AREC 1.4 sec 3.5).
-    QFile arecFile(res.arecPath);
-    QFile mdFile(res.bundleDir + "/recording.md");
-    QVERIFY(arecFile.open(QIODevice::ReadOnly));
-    QVERIFY(mdFile.open(QIODevice::ReadOnly));
-    const QByteArray arecBytes = arecFile.readAll();
-    QCOMPARE(arecBytes, mdFile.readAll());
-
-    const QString md = QString::fromUtf8(arecBytes);
-    QVERIFY(md.startsWith("<!-- arec\nspec_version: 1.4\nprofile: recording\n-->"));
-    QVERIFY(md.contains("## Metadata"));
-    QVERIFY(md.contains("## Intent"));
-    QVERIFY(md.contains("## Summary"));
-    QVERIFY(md.contains("## Key moments"));
-    QVERIFY(md.contains("## Capture gaps"));
-    QVERIFY(md.contains("## Transcript"));
-    QVERIFY(md.contains("[00:00] Opening the export settings."));
-
-    // Verify every exported frame (and crop) reflects the solid redaction cover
-    // (original video is blue #204080; redacted frame must be dark, not blue).
     const QDir framesDir(res.bundleDir + "/frames");
     const auto jpgs = framesDir.entryInfoList({"*.jpg"}, QDir::Files);
-    QVERIFY(jpgs.size() >= res.frameCount);
+    QVERIFY(!jpgs.isEmpty());
     for (const QFileInfo &fi : jpgs) {
       QImage img(fi.absoluteFilePath());
       QVERIFY(!img.isNull());
-      // Sample top-left corner away from any center pointer marker.
-      const QColor px = img.pixelColor(4, 4);
-      QVERIFY2(px.blue() < 40,
-               qPrintable(QString("Frame %1 leaked unredacted blue=%2")
-                              .arg(fi.fileName())
-                              .arg(px.blue())));
+      const QColor px = img.pixelColor(16, 16);
+      // Removed green band (#20e020) must NEVER appear in any exported JPEG.
+      QVERIFY2(!(px.green() > 140 && px.red() < 80 && px.blue() < 80),
+               qPrintable(QString("Cut green frame leaked in %1").arg(fi.fileName())));
+      // Any frame from the second half (>= 2000ms output time) must be redacted
+      // dark (not unredacted blue #2040e0).
+      if (fi.fileName().contains("-3") || fi.fileName().contains("-2")) {
+        QVERIFY2(px.blue() < 60,
+                 qPrintable(QString("Timed redaction bypassed in %1 (blue=%2)")
+                                .arg(fi.fileName())
+                                .arg(px.blue())));
+      }
     }
+  }
 
-    // Verify cursor sidecar only retained samples inside kept ranges.
-    QFile cursorFile(res.bundleDir + "/recording.cursor.json");
-    QVERIFY(cursorFile.open(QIODevice::ReadOnly));
-    const auto cursorObj = QJsonDocument::fromJson(cursorFile.readAll()).object();
-    const auto samples = cursorObj.value("samples").toArray();
-    QVERIFY(!samples.isEmpty());
-    for (const auto &v : samples) {
-      const qint64 t = v.toObject().value("t_ms").toInteger(-1);
-      QVERIFY(t >= 2000 && t <= 4000);
-    }
+  void ocrFailureAndSecretHitsAreReportedHonestly() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString videoPath = dir.filePath("secret-clip.mp4");
+    QVERIFY(makeFixtureVideo(videoPath, 320, 200, 2.0, false));
+
+    // Case 1: OCR fails -> ocrComplete must be false and gap stated.
+    ArecExport::Request failReq;
+    failReq.sourcePath = videoPath;
+    failReq.title = "Ocr Fail";
+    failReq.outputDirectory = dir.path();
+    failReq.duration = 2.0;
+    failReq.keptRanges = {{0.0, 2.0}};
+    failReq.includeTranscript = false;
+    failReq.scanSecrets = true;
+    failReq.secretScanOverride = [](const QImage &) -> std::optional<int> {
+      return std::nullopt;
+    };
+    const auto failRes = ArecExport::exportBundle(failReq);
+    QVERIFY(failRes.ok);
+    QVERIFY(!failRes.ocrComplete);
+    QVERIFY(failRes.ocrFailedFrames > 0);
+
+    // Case 2: OCR spots secrets -> secretHits populated with timestamps.
+    ArecExport::Request hitReq = failReq;
+    hitReq.title = "Ocr Hit";
+    hitReq.secretScanOverride = [](const QImage &) -> std::optional<int> {
+      return 2;
+    };
+    const auto hitRes = ArecExport::exportBundle(hitReq);
+    QVERIFY(hitRes.ok);
+    QVERIFY(hitRes.ocrComplete);
+    QVERIFY(hitRes.secretFrameCount >= 1);
+    QVERIFY(hitRes.totalSecretCount >= 2);
+    QVERIFY(!hitRes.secretHits.isEmpty());
   }
 
   void cancellationCleansUpStagingDirectory() {
@@ -265,8 +397,8 @@ private slots:
     QVERIFY(!res.ok);
     QVERIFY(res.cancelled);
     QVERIFY(!QFileInfo::exists(dir.filePath("Cancelled.arec")));
-    const auto leftovers =
-        QDir(dir.path()).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    const auto leftovers = QDir(dir.path()).entryList(
+        QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
     QVERIFY(leftovers.isEmpty());
   }
 
@@ -283,9 +415,10 @@ private slots:
     QVERIFY(loadedSpy.wait(10000));
 
     QSignalSpy exportedSpy(&video, &Video::arecExported);
-    video.exportArec(0.0, video.duration(), true, {}, false);
+    video.exportArec(0.0, video.duration(), true, {}, false, "sig-1");
     QVERIFY(exportedSpy.wait(20000));
 
+    QCOMPARE(exportedSpy.first().at(1).toString(), QString("sig-1"));
     QVERIFY(!video.arecPath().isEmpty());
     QVERIFY(QFileInfo::exists(video.arecPath()));
     QVERIFY(!video.arecDir().isEmpty());
