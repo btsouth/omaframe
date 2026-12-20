@@ -3,6 +3,7 @@
 #include "capture-session.hpp"
 #include "delay-capture.hpp"
 #include "marks.hpp"
+#include "ocr.hpp"
 #include "renderer.hpp"
 #include "scroll-capture.hpp"
 #include "stitch.hpp"
@@ -125,8 +126,12 @@ class Studio final : public QObject {
   Q_PROPERTY(bool keepOriginals READ keepOriginals WRITE setKeepOriginals NOTIFY changed)
   Q_PROPERTY(bool autoSaveScreenshots READ autoSaveScreenshots WRITE setAutoSaveScreenshots NOTIFY changed)
   /** Finish a window, area or display screenshot as soon as it is selected,
-   *  in Raw, instead of showing the finish chooser. */
+   *  instead of showing the finish chooser. */
   Q_PROPERTY(bool skipChooser READ skipChooser WRITE setSkipChooser NOTIFY changed)
+  /** Keep the remembered finish on direct screenshots instead of forcing Raw. */
+  Q_PROPERTY(bool directKeepFinish READ directKeepFinish WRITE setDirectKeepFinish NOTIFY changed)
+  /** Show the floating Finish Card after a quick screenshot is copied. */
+  Q_PROPERTY(bool finishCard READ finishCard WRITE setFinishCard NOTIFY changed)
   Q_PROPERTY(bool editing READ editing WRITE setEditing NOTIFY changed)
   /** False until the first-run welcome has been seen or dismissed. */
   Q_PROPERTY(bool welcomed READ welcomed WRITE setWelcomed NOTIFY changed)
@@ -195,6 +200,10 @@ public:
     Frame::Options options;
     QString name, monitor, sourceMonitor;
     QRectF sourceArea;
+    QString filePath;
+    bool saved = false;
+    QVector<QRectF> secrets;
+    bool textRead = false;
   };
   Snapshot snapshot() const;
   /** Opens `snapshot` in the quick editor, as if E had been pressed on its
@@ -214,6 +223,10 @@ public:
   void setAutoSaveScreenshots(bool);
   bool skipChooser() const;
   void setSkipChooser(bool);
+  bool directKeepFinish() const;
+  void setDirectKeepFinish(bool);
+  bool finishCard() const;
+  void setFinishCard(bool);
   /** --direct or --chooser for the capture about to start. Ignored while a
    *  capture is under way; leaving quick mode clears it. */
   void setChooserOverride(CaptureRequest::ChooserOverride override) {
@@ -255,6 +268,8 @@ public:
   void setAspect(int);
   void refreshDesktopBackdrop();
   Q_INVOKABLE void open(const QUrl &url);
+  /** Loads an image currently on the clipboard (wl-paste or Qt clipboard). */
+  Q_INVOKABLE bool openClipboard();
   Q_INVOKABLE void loadDemo(int variant = 0);
   /** Returns the studio to its start screen. Drafts are kept. */
   Q_INVOKABLE void closeImage();
@@ -359,6 +374,18 @@ public:
   Q_INVOKABLE void hideSecrets();
   /** Copies the text in the image, once it has been read. */
   Q_INVOKABLE void copyText();
+  /** Copies recognized text inside a normalized view rectangle. */
+  Q_INVOKABLE void copyRegionText(double x1, double y1, double x2, double y2);
+  /** Returns normalized view rectangles snapped to OCR text lines inside the
+   *  given drag box, or empty when no recognized words intersect. */
+  Q_INVOKABLE QVariantList snapHighlightRects(double x1, double y1, double x2,
+                                              double y2) const;
+  /** Highlights the dragged view box, snapping to OCR text lines when `snap`
+   *  is true and recognized words intersect. */
+  Q_INVOKABLE void highlightRegion(double x1, double y1, double x2, double y2,
+                                   bool snap = true);
+  /** Writes a unique immutable runtime PNG for clipboard-only previews/drags. */
+  static QString writeRuntimeCopyPng(const QByteArray &png);
   Q_INVOKABLE void cancelTextCopy();
 signals:
   void changed();
@@ -519,6 +546,7 @@ private:
   // What OCR found, only ever kept in memory. Secrets are fractions of the
   // whole image, already grown to cover their edges.
   QVector<QRectF> m_secrets;
+  QVector<Ocr::Word> m_words;
   QString m_textNote;
   bool m_reading = false, m_textRead = false, m_copyTextPending = false;
   int m_readGeneration = 0;

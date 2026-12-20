@@ -185,6 +185,55 @@ QString text(const QVector<Word> &words) {
   return out.join('\n');
 }
 
+QString textInRegion(const QVector<Word> &words, const QRect &region) {
+  const QRect normalized = region.normalized();
+  if (normalized.isEmpty())
+    return {};
+  QVector<Word> picked;
+  for (const Word &word : words) {
+    if (word.box.isEmpty())
+      continue;
+    const QRect overlap = word.box.intersected(normalized);
+    if (overlap.isEmpty())
+      continue;
+    const qint64 wordArea = qint64(word.box.width()) * word.box.height();
+    const qint64 overlapArea = qint64(overlap.width()) * overlap.height();
+    if (normalized.contains(word.box.center()) || overlapArea * 3 >= wordArea)
+      picked.append(word);
+  }
+  return picked.isEmpty() ? QString() : text(picked);
+}
+
+QVector<QRect> snapHighlightLines(const QVector<Word> &words,
+                                  const QRect &selection) {
+  const QRect normalized = selection.normalized();
+  if (normalized.isEmpty())
+    return {};
+  QVector<QRect> result;
+  for (const Line &line : lines(words)) {
+    QRect merged;
+    for (const Word *word : line) {
+      if (word->box.isEmpty())
+        continue;
+      const QRect overlap = word->box.intersected(normalized);
+      if (overlap.isEmpty())
+        continue;
+      // Require meaningful overlap so brushing near an adjacent line does not
+      // accidentally highlight that whole neighboring row.
+      const int minH = std::max(1, word->box.height() / 3);
+      if (overlap.height() < minH && !normalized.contains(word->box.center()))
+        continue;
+      merged = merged.isNull() ? word->box : merged.united(word->box);
+    }
+    if (!merged.isNull()) {
+      const int padX = std::clamp(merged.height() / 6, 2, 8);
+      const int padY = std::clamp(merged.height() / 10, 1, 5);
+      result.append(merged.adjusted(-padX, -padY, padX, padY));
+    }
+  }
+  return result;
+}
+
 namespace {
 // Words joined into one string, remembering which word each character
 // came from so a match can be turned back into a rectangle.

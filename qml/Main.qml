@@ -170,7 +170,8 @@ ApplicationWindow {
             line: "Drag to draw a line. Hold Shift for 45-degree angles.",
             box: "Drag to draw an outline box. Hold Shift for a square.",
             ellipse: "Drag to draw an oval. Hold Shift for a circle.",
-            highlight: "Drag across the part you want to stand out. Hold Shift for a square.",
+            highlight: "Drag across text to snap-highlight lines (hold Alt for a free box), or Shift for a square.",
+            ocrRegion: "Drag over any text area to copy only that text.",
             redact: "Drag over private details. Their pixels are replaced in the saved image. Hold Shift for a square.",
             blur: "Drag to soften an area. Use Redact for anything private. Hold Shift for a square.",
             pen: "Draw freehand.",
@@ -311,6 +312,11 @@ ApplicationWindow {
         onActivated: { root.tool = "select"; studio.marks.paste(); }
     }
     Shortcut {
+        sequence: "Ctrl+V"
+        enabled: root.shortcutsAllowed && !root.videoMode && !root.working && (!root.editing || !studio.hasImage)
+        onActivated: studio.openClipboard()
+    }
+    Shortcut {
         sequences: ["Return", "Enter"]
         enabled: root.shortcutsAllowed && !root.videoMode && studio.hasImage && !root.editing && (!root.activeFocusItem || root.activeFocusItem.objectName !== "finishChoice")
         onActivated: root.acceptCurrent()
@@ -356,6 +362,11 @@ ApplicationWindow {
         sequence: "Shift+H"
         enabled: root.shortcutsAllowed && root.editing && !root.videoMode && studio.secretCount > 0
         onActivated: studio.hideSecrets()
+    }
+    Shortcut {
+        sequence: "Shift+T"
+        enabled: root.shortcutsAllowed && root.editing && !root.videoMode && studio.canReadText && !root.working
+        onActivated: root.tool = "ocrRegion"
     }
     Shortcut {
         sequences: ["Delete", "Backspace"]
@@ -691,7 +702,23 @@ ApplicationWindow {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "A window, area or display screenshot finishes as soon as it is selected, in Raw, without a frame. Click its notification to pick a finish or edit it. The chooser's prompt to hide possible secrets is skipped too. Scrolling captures always show the chooser."
+                        text: "A window, area or display screenshot finishes as soon as it is selected. Scrolling captures always show the chooser."
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    RecordToggle {
+                        objectName: "directKeepFinishToggle"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Direct screenshots keep my last finish"
+                        checked: studio.directKeepFinish
+                        onToggled: studio.directKeepFinish = checked
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "When off, direct screenshots copy Raw without a frame. When on, they use your remembered finish."
                         color: theme.muted
                         font.family: theme.fontFamily
                         font.pixelSize: 11
@@ -700,9 +727,25 @@ ApplicationWindow {
                     Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
                     SectionLabel { text: "AFTER A CAPTURE IS COPIED" }
                     RecordToggle {
+                        objectName: "finishCardToggle"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Show a notification after a capture is copied"
+                        text: "Show the floating Finish Card after copying"
+                        checked: studio.finishCard
+                        onToggled: studio.finishCard = checked
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Shows a corner preview you can drag into apps, wheel to switch finishes, pin, redact secrets, or reopen in the editor."
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    RecordToggle {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Show a notification when the Finish Card is off"
                         checked: notificationSetting.enabled
                         onToggled: notificationSetting.enabled = checked
                     }
@@ -805,6 +848,15 @@ ApplicationWindow {
                     enabled: !root.working
                     hint: "Saved captures and editable drafts · Ctrl+H"
                     onClicked: root.requestNavigation("history")
+                }
+                StudioButton {
+                    visible: !studio.quickMode
+                    text: "Paste"
+                    glyph: "copy"
+                    quiet: true
+                    enabled: !root.working
+                    hint: "Open an image from the clipboard · Ctrl+V"
+                    onClicked: studio.openClipboard()
                 }
                 StudioButton {
                     visible: !studio.quickMode
@@ -1332,6 +1384,9 @@ ApplicationWindow {
                                     locked: studio.busy || !preview.geometryReady
                                     workingSize: studio.workingSize
                                     sourceSize: studio.sourceSize
+                                    snapHighlightProvider: (x1, y1, x2, y2) => studio.snapHighlightRects(x1, y1, x2, y2)
+                                    onHighlightRequested: (x1, y1, x2, y2, snap) => studio.highlightRegion(x1, y1, x2, y2, snap)
+                                    onOcrRegionRequested: (x1, y1, x2, y2) => studio.copyRegionText(x1, y1, x2, y2)
                                     onToolRequested: key => {
                                         if (root.tool === "crop" && key === "select") canvasArea.resetZoom();
                                         root.tool = key;
@@ -1419,6 +1474,17 @@ ApplicationWindow {
                             hint: "Redact what looks like keys, tokens, emails and card numbers · Shift+H"
                             enabled: !studio.busy
                             onClicked: studio.hideSecrets()
+                        }
+                        StudioButton {
+                            visible: studio.canReadText
+                            Layout.fillWidth: true
+                            text: root.tool === "ocrRegion" ? "Drag over text to copy" : "Copy region text"
+                            glyph: "text"
+                            quiet: root.tool !== "ocrRegion"
+                            selected: root.tool === "ocrRegion"
+                            hint: "Drag over any text area to copy only that text · Shift+T"
+                            enabled: !studio.busy
+                            onClicked: root.tool = root.tool === "ocrRegion" ? "select" : "ocrRegion"
                         }
                         Rectangle {
                             Layout.leftMargin: 14

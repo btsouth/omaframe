@@ -10,6 +10,7 @@
 #include "recording.hpp"
 #include "window-targets.hpp"
 #include <QBuffer>
+#include <QClipboard>
 #include <QColorSpace>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -415,6 +416,24 @@ void Studio::setSkipChooser(bool value) {
   if (value == skipChooser())
     return;
   QSettings().setValue("screenshot/skipChooser", value);
+  emit changed();
+}
+bool Studio::directKeepFinish() const {
+  return QSettings().value("screenshot/directKeepFinish", false).toBool();
+}
+void Studio::setDirectKeepFinish(bool value) {
+  if (value == directKeepFinish())
+    return;
+  QSettings().setValue("screenshot/directKeepFinish", value);
+  emit changed();
+}
+bool Studio::finishCard() const {
+  return QSettings().value("screenshot/finishCard", true).toBool();
+}
+void Studio::setFinishCard(bool value) {
+  if (value == finishCard())
+    return;
+  QSettings().setValue("screenshot/finishCard", value);
   emit changed();
 }
 void Studio::setKeepOriginals(bool value) {
@@ -1731,13 +1750,11 @@ void Studio::selected() {
     emit chooserRequested();
     return;
   }
-  // Raw for this screenshot only. The chooser keeps the remembered finish,
-  // so it is not persisted.
-  constexpr int raw = 8;
-  m_options.style = raw;
-  m_borrowedStyle = true;
+  const int style = directKeepFinish() ? rememberedStyle() : 8;
+  m_options.style = style;
+  m_borrowedStyle = style != rememberedStyle();
   emit changed();
-  chooseFinish(raw);
+  chooseFinish(style);
 }
 int Studio::rememberedStyle() const {
   return std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
@@ -1935,8 +1952,18 @@ Studio::Notice Studio::finishNotice() const {
   return {};
 }
 Studio::Snapshot Studio::snapshot() const {
-  return {m_original, m_marks.edits(), m_options, m_name, m_captureMonitor,
-          m_sourceMonitor, m_sourceArea};
+  const bool saved = m_quickState == "done" && !m_savedPath.isEmpty();
+  return {m_original,
+          m_marks.edits(),
+          m_options,
+          m_name,
+          m_captureMonitor,
+          m_sourceMonitor,
+          m_sourceArea,
+          saved ? m_savedPath : m_copyPreview,
+          saved,
+          m_secrets,
+          m_textRead};
 }
 bool Studio::reopen(const Snapshot &snapshot) {
   if (m_busy || m_quickMode || snapshot.original.isNull())
@@ -2008,8 +2035,9 @@ void Studio::copyQuick() {
     else
       showChooserIfDirectFailed();
   });
-  const bool notificationPreview = notifications() &&
-                                  !QStandardPaths::findExecutable("notify-send").isEmpty();
+  const bool notificationPreview =
+      notifications() &&
+      !QStandardPaths::findExecutable("notify-send").isEmpty();
   watcher->setFuture(QtConcurrent::run([source = m_original, edits = m_marks.edits(),
                                         options = m_options, notificationPreview] {
     // The same image accept() would save: edits and the chosen finish. A
@@ -2038,10 +2066,12 @@ void Studio::copyQuick() {
     // The notification shows this like a saved screenshot's thumbnail. It
     // stays in the private runtime folder, usually RAM, and the next copy
     // replaces it, so nothing is saved under HOME.
-    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString runtime =
+        QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     const QString folder = runtime + "/omaframe";
     if (!runtime.isEmpty() && QDir().mkpath(folder) &&
-        QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) {
+        QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner |
+                                           QFile::ExeOwner)) {
       QSaveFile file(folder + "/copied.png");
       if (file.open(QIODevice::WriteOnly) &&
           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
@@ -2050,6 +2080,32 @@ void Studio::copyQuick() {
     }
     return result;
   }));
+}
+QString Studio::writeRuntimeCopyPng(const QByteArray &png) {
+  const QString runtime =
+      QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+  if (runtime.isEmpty() || png.isEmpty())
+    return {};
+  const QString folder = runtime + "/omaframe";
+  if (!QDir().mkpath(folder) ||
+      !QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner |
+                                         QFile::ExeOwner))
+    return {};
+  // Keep each clipboard-only copy at a unique immutable path so asynchronous
+  // drag-and-drop targets never race with a subsequent copy.
+  const QString name =
+      "copy-" + QUuid::createUuid().toString(QUuid::Id128) + ".png";
+  QSaveFile file(folder + "/" + name);
+  if (!file.open(QIODevice::WriteOnly) ||
+      !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+      file.write(png) != png.size() || !file.commit())
+    return {};
+  const auto existing =
+      QDir(folder).entryInfoList({"copy-*.png"}, QDir::Files | QDir::NoSymLinks,
+                                 QDir::Time);
+  for (int i = 6; i < existing.size(); ++i)
+    QFile::remove(existing[i].absoluteFilePath());
+  return file.fileName();
 }
 void Studio::pin(bool withFinish) {
   if (m_busy || m_pendingFinish >= 0 || m_original.isNull() ||
@@ -2154,6 +2210,7 @@ void Studio::dismissQuick() {
 struct ReadResult {
   bool ok = false;
   QVector<QRectF> secrets;
+  QVector<Ocr::Word> words;
 };
 void Studio::stopReading() {
   if (m_readCancel)
@@ -2163,6 +2220,7 @@ void Studio::stopReading() {
   ++m_readGeneration;
   m_reading = m_textRead = m_copyTextPending = false;
   m_secrets.clear();
+  m_words.clear();
   m_textNote.clear();
 }
 void Studio::startReading() {
@@ -2183,6 +2241,7 @@ void Studio::startReading() {
             m_reading = false;
             m_textRead = result.ok;
             m_secrets = result.secrets;
+            m_words = result.words;
             emit changed();
           });
   // The picker never waits for this. A finish chosen first is saved as
@@ -2194,6 +2253,7 @@ void Studio::startReading() {
         if (!words)
           return result;
         result.ok = true;
+        result.words = *words;
         const QSizeF size = image.size();
         for (const QRect &found : Ocr::findSecrets(*words)) {
           // A little room past the letters, so no edge of one shows.
@@ -2320,6 +2380,193 @@ void Studio::writeText(const QString &recognized) {
     clipboard.waitForFinished();
   }
   m_textNote = copied ? "Copied the text." : "Could not copy the text.";
+}
+
+bool Studio::openClipboard() {
+  cancelPendingAccept();
+  if (m_busy)
+    return false;
+  if (!saveDraftNow())
+    return false;
+  QImage image;
+  if (auto *cb = QGuiApplication::clipboard())
+    image = cb->image();
+  if (image.isNull() && !QStandardPaths::findExecutable("wl-paste").isEmpty()) {
+    for (const QString &mime : {"image/png", "image/jpeg", "image/webp", "image/bmp"}) {
+      QProcess paste;
+      paste.start("wl-paste", {"--no-newline", "--type", mime});
+      if (!paste.waitForStarted(1500))
+        break;
+      if (paste.waitForFinished(3000) &&
+          paste.exitStatus() == QProcess::NormalExit &&
+          paste.exitCode() == 0) {
+        const QByteArray data = paste.readAllStandardOutput();
+        QBuffer buf;
+        buf.setData(data);
+        buf.open(QIODevice::ReadOnly);
+        QImageReader reader(&buf);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (size.isValid() && !ScrollUi::withinImageBudget(size)) {
+          m_status = ScrollUi::imageBudgetError(size);
+          emit changed();
+          return false;
+        }
+        image = reader.read();
+        if (!image.isNull())
+          break;
+      }
+    }
+  }
+  if (image.isNull()) {
+    m_status = "No image on the clipboard.";
+    emit changed();
+    return false;
+  }
+  if (!ScrollUi::withinImageBudget(image.size())) {
+    m_status = ScrollUi::imageBudgetError(image.size());
+    emit changed();
+    return false;
+  }
+  image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  image.setDevicePixelRatio(1);
+  if (!loadImage(image, "Clipboard image", false))
+    return false;
+  m_status = "Opened image from clipboard.";
+  emit changed();
+  return true;
+}
+
+QVariantList Studio::snapHighlightRects(double x1, double y1, double x2,
+                                        double y2) const {
+  QVariantList out;
+  if (m_original.isNull() || m_words.isEmpty())
+    return out;
+  const QRectF crop = Frame::cropBounds(m_marks.edits());
+  const QRectF viewRect = QRectF(QPointF(x1, y1), QPointF(x2, y2))
+                              .normalized()
+                              .intersected(QRectF(0, 0, 1, 1));
+  if (viewRect.width() <= 0 || viewRect.height() <= 0)
+    return out;
+  const QRectF sourceNorm(crop.x() + viewRect.x() * crop.width(),
+                          crop.y() + viewRect.y() * crop.height(),
+                          viewRect.width() * crop.width(),
+                          viewRect.height() * crop.height());
+  const QRect pixelSel =
+      QRectF(sourceNorm.x() * m_original.width(),
+             sourceNorm.y() * m_original.height(),
+             sourceNorm.width() * m_original.width(),
+             sourceNorm.height() * m_original.height())
+          .toAlignedRect()
+          .intersected(m_original.rect());
+  for (const QRect &lineRect : Ocr::snapHighlightLines(m_words, pixelSel)) {
+    const QRect clamped = lineRect.intersected(m_original.rect());
+    if (clamped.isEmpty())
+      continue;
+    const double sx = double(clamped.x()) / m_original.width();
+    const double sy = double(clamped.y()) / m_original.height();
+    const double sw = double(clamped.width()) / m_original.width();
+    const double sh = double(clamped.height()) / m_original.height();
+    const QRectF inView((sx - crop.x()) / std::max(1e-6, crop.width()),
+                        (sy - crop.y()) / std::max(1e-6, crop.height()),
+                        sw / std::max(1e-6, crop.width()),
+                        sh / std::max(1e-6, crop.height()));
+    const QRectF clipped = inView.intersected(QRectF(0, 0, 1, 1));
+    if (clipped.width() > 0 && clipped.height() > 0)
+      out.append(QVariantMap{{"x", clipped.x()},
+                             {"y", clipped.y()},
+                             {"width", clipped.width()},
+                             {"height", clipped.height()}});
+  }
+  return out;
+}
+
+void Studio::highlightRegion(double x1, double y1, double x2, double y2,
+                             bool snap) {
+  if (m_busy || m_original.isNull())
+    return;
+  if (snap && !m_words.isEmpty()) {
+    const QVariantList snapped = snapHighlightRects(x1, y1, x2, y2);
+    if (!snapped.isEmpty()) {
+      const QRectF crop = Frame::cropBounds(m_marks.edits());
+      QVector<QRectF> areas;
+      areas.reserve(snapped.size());
+      for (const QVariant &v : snapped) {
+        const QVariantMap m = v.toMap();
+        areas.append(QRectF(crop.x() + m.value("x").toDouble() * crop.width(),
+                            crop.y() + m.value("y").toDouble() * crop.height(),
+                            m.value("width").toDouble() * crop.width(),
+                            m.value("height").toDouble() * crop.height()));
+      }
+      m_marks.highlightAreas(areas);
+      return;
+    }
+  }
+  m_marks.edit("highlight", x1, y1, x2, y2);
+}
+
+void Studio::copyRegionText(double x1, double y1, double x2, double y2) {
+  const bool pending = m_copyTextPending;
+  cancelTextCopy();
+  if ((!canReadText() && !pending) || m_original.isNull())
+    return;
+  const QRectF viewRect = QRectF(QPointF(x1, y1), QPointF(x2, y2))
+                              .normalized()
+                              .intersected(QRectF(0, 0, 1, 1));
+  if (viewRect.width() < 0.002 || viewRect.height() < 0.002)
+    return;
+  // Fast path: unedited image with cached in-memory words.
+  if (m_marks.edits().isEmpty() && m_textRead && !m_words.isEmpty()) {
+    const QRect pixelSel =
+        QRectF(viewRect.x() * m_original.width(),
+               viewRect.y() * m_original.height(),
+               viewRect.width() * m_original.width(),
+               viewRect.height() * m_original.height())
+            .toAlignedRect()
+            .intersected(m_original.rect());
+    writeText(Ocr::textInRegion(m_words, pixelSel));
+    emit changed();
+    return;
+  }
+  m_copyTextCancel = std::make_shared<std::atomic_bool>(false);
+  const int generation = m_copyTextGeneration;
+  m_copyTextPending = true;
+  auto *watcher = new QFutureWatcher<std::optional<QString>>(this);
+  connect(watcher, &QFutureWatcher<std::optional<QString>>::finished, this,
+          [this, watcher, generation] {
+            const auto text = watcher->result();
+            watcher->deleteLater();
+            if (generation != m_copyTextGeneration)
+              return;
+            m_copyTextPending = false;
+            m_copyTextCancel.reset();
+            if (text)
+              writeText(*text);
+            else
+              m_textNote = "Could not read the text.";
+            emit changed();
+          });
+  watcher->setFuture(QtConcurrent::run(
+      &m_ocrPool, [image = m_original, edits = m_marks.edits(), viewRect,
+                   cancel = m_copyTextCancel] {
+        if (cancel->load())
+          return std::optional<QString>{};
+        const QImage edited = Frame::applyEdits(image, edits);
+        if (edited.isNull())
+          return std::optional<QString>{};
+        const QRect sub =
+            QRectF(viewRect.x() * edited.width(),
+                   viewRect.y() * edited.height(),
+                   viewRect.width() * edited.width(),
+                   viewRect.height() * edited.height())
+                .toAlignedRect()
+                .intersected(edited.rect());
+        if (sub.width() < 2 || sub.height() < 2)
+          return std::optional<QString>{QString()};
+        const auto words = Ocr::read(edited.copy(sub), cancel.get());
+        return words ? std::optional<QString>{Ocr::text(*words)} : std::nullopt;
+      }));
+  emit changed();
 }
 
 void Studio::recordInstead(const QString &monitor) {

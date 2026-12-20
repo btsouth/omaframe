@@ -111,9 +111,11 @@ private slots:
                                 QJsonValue(true), QJsonValue()})
       QVERIFY(!decode({{"command", "capture"}, {"chooser", invalid}}, cmd, seconds,
                       override));
-    for (const auto *command : {"scroll", "record", "studio", "history", "open"})
+    for (const auto *command : {"scroll", "record", "studio", "history", "clipboard", "open"})
       QVERIFY(!decode({{"command", command}, {"chooser", "direct"}}, cmd, seconds,
                       override));
+    QVERIFY(decode({{"command", "clipboard"}}, cmd, seconds, override));
+    QCOMPARE(cmd, QString("clipboard"));
   }
 };
 

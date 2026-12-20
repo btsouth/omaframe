@@ -259,6 +259,24 @@ private slots:
     std::atomic_bool cancel = true;
     QVERIFY(!Ocr::read(image, &cancel).has_value());
   }
+  void snapsHighlightLinesAndExtractsRegionText() {
+    const QVector<Ocr::Word> words = {
+        {"Hello", {20, 20, 60, 20}, 1, 1, 1},
+        {"world", {90, 20, 60, 20}, 1, 1, 1},
+        {"Second", {20, 60, 70, 20}, 1, 1, 2},
+        {"line", {100, 60, 45, 20}, 1, 1, 2},
+        {"Far", {300, 200, 40, 20}, 2, 1, 1},
+    };
+    const QVector<QRect> snapped = Ocr::snapHighlightLines(words, QRect(15, 18, 140, 65));
+    QCOMPARE(snapped.size(), 2);
+    QVERIFY(snapped[0].contains(QRect(20, 20, 130, 20)));
+    QVERIFY(snapped[1].contains(QRect(20, 60, 125, 20)));
+    QVERIFY(Ocr::snapHighlightLines(words, QRect(400, 400, 20, 20)).isEmpty());
+
+    QCOMPARE(Ocr::textInRegion(words, QRect(15, 18, 140, 25)), QString("Hello world"));
+    QCOMPARE(Ocr::textInRegion(words, QRect(15, 18, 140, 70)), QString("Hello world\nSecond line"));
+    QVERIFY(Ocr::textInRegion(words, QRect(400, 400, 20, 20)).isEmpty());
+  }
 };
 QTEST_MAIN(OcrTest)
 #include "ocr-test.moc"
