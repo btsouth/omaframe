@@ -42,6 +42,7 @@ class OmarchyTheme : public QObject {
   Q_PROPERTY(QColor focusBorder READ focusBorder NOTIFY changed)
   Q_PROPERTY(int radius READ radius NOTIFY changed)
   Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
+  Q_PROPERTY(QString wallpaperPath READ wallpaperPath NOTIFY changed)
 
 public:
   /** `stateDir` and `configDir` default to ~/.local/state/omarchy and
@@ -74,6 +75,7 @@ public:
   QColor focusBorder() const { return focusBorder_; }
   int radius() const { return radius_; }
   QString fontFamily() const { return QStringLiteral("monospace"); }
+  QString wallpaperPath() const { return wallpaperPath_; }
 
   /** `color` with its alpha replaced. */
   Q_INVOKABLE QColor alpha(const QColor &color, qreal alpha) const;
@@ -120,4 +122,5 @@ private:
       separator_, controlFill_, hoverFill_, pressedFill_, selectedFill_,
       controlBorder_, hoverBorder_, focusBorder_;
   int radius_ = 0;
+  QString wallpaperPath_;
 };

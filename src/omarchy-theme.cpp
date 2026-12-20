@@ -182,7 +182,7 @@ void OmarchyTheme::reload() {
                       accent_, onAccent_, urgent_, recording_, frame_, popupFrame_,
                       scrim_, selectedText_, separator_, controlFill_, hoverFill_,
                       pressedFill_, selectedFill_, controlBorder_, hoverBorder_,
-                      focusBorder_, radius_);
+                      focusBorder_, radius_, wallpaperPath_);
   };
   const auto old = snapshot();
   const QString themeDir = stateDir_ + QStringLiteral("/current/theme");
@@ -210,6 +210,8 @@ void OmarchyTheme::reload() {
 
   QFile nameFile(stateDir_ + QStringLiteral("/current/theme.name"));
   name_ = nameFile.open(QIODevice::ReadOnly) ? QString::fromUtf8(nameFile.readAll()).trimmed() : QString();
+  const QFileInfo bgInfo(stateDir_ + QStringLiteral("/current/background"));
+  wallpaperPath_ = bgInfo.isFile() ? bgInfo.canonicalFilePath() : QString();
   const QString mode = colors.value(QStringLiteral("mode")).toLower();
   dark_ = mode == QLatin1String("light") ? false : mode == QLatin1String("dark") ? true : luminance(bg) < 0.5;
 
@@ -258,6 +260,7 @@ void OmarchyTheme::rearm() {
   // Replaced files and directories drop their watches; add whatever exists.
   const QStringList paths = {stateDir_,
                              stateDir_ + QStringLiteral("/current"),
+                             stateDir_ + QStringLiteral("/current/background"),
                              stateDir_ + QStringLiteral("/current/theme"),
                              stateDir_ + QStringLiteral("/current/theme/colors.toml"),
                              stateDir_ + QStringLiteral("/current/theme/shell.toml"),

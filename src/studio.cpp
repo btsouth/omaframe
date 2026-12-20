@@ -424,6 +424,12 @@ void Studio::setKeepOriginals(bool value) {
   emit changed();
 }
 
+void Studio::refreshDesktopBackdrop() {
+  m_thumbsKey.valid = false;
+  if (hasImage() && !m_busy)
+    scheduleRender();
+}
+
 void Studio::scheduleRender() {
   struct PreviewResult {
     bool cancelled = false;

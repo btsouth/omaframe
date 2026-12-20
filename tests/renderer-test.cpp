@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include <QLinearGradient>
 #include <QPainter>
+#include <QTemporaryDir>
 #include <QTest>
 
 class RendererTest : public QObject {
@@ -320,6 +321,74 @@ private slots:
     QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_ARGB32)), expected);
     QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_RGB32)), expected);
     QCOMPARE(Frame::edgeRoom(premul.convertToFormat(QImage::Format_RGB888)), expected);
+  }
+  void renderAssetsMatchesComposeAndSupportsEvenCanvas() {
+    QImage source(801, 501, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor("#2c6e49"));
+    const Frame::Options opts{2, 0.06, 2};
+    const Frame::Layout evenLayout =
+        Frame::computeLayout(source.size(), opts, 1280, 0, true);
+    QVERIFY(!evenLayout.raw);
+    QCOMPARE(evenLayout.canvasSize.width() % 2, 0);
+    QCOMPARE(evenLayout.canvasSize.height() % 2, 0);
+    QVERIFY(evenLayout.cardRect.width() > 0 && evenLayout.cardRect.height() > 0);
+
+    const Frame::Layout exactLayout =
+        Frame::computeLayout(source.size(), opts, 640, 0, false);
+    const Frame::Assets assets = Frame::renderAssets(exactLayout, opts);
+    QCOMPARE(assets.backdrop.size(), exactLayout.canvasSize);
+    QCOMPARE(assets.contentMask.size(), exactLayout.canvasSize);
+    QCOMPARE(assets.foreground.size(), exactLayout.canvasSize);
+    // Reconstruct the framed image from the reusable layers and compare to compose().
+    QImage layerComposed = assets.backdrop.copy();
+    QImage maskedCard(exactLayout.canvasSize, QImage::Format_ARGB32_Premultiplied);
+    maskedCard.fill(Qt::transparent);
+    {
+      QPainter cp(&maskedCard);
+      cp.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+      cp.drawImage(exactLayout.cardRect, source);
+      cp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+      cp.drawImage(QPoint(0, 0), assets.contentMask);
+    }
+    {
+      QPainter p(&layerComposed);
+      p.drawImage(QPoint(0, 0), maskedCard);
+      p.drawImage(QPoint(0, 0), assets.foreground);
+    }
+    const QImage direct = Frame::compose(Frame::prepare(source, {}, false), opts, 640);
+    QCOMPARE(layerComposed.size(), direct.size());
+    // Center and outer backdrop corners match identically.
+    QCOMPARE(layerComposed.pixelColor(layerComposed.width() / 2, layerComposed.height() / 2),
+             direct.pixelColor(direct.width() / 2, direct.height() / 2));
+    QCOMPARE(layerComposed.pixelColor(4, 4), direct.pixelColor(4, 4));
+    QCOMPARE(layerComposed.pixelColor(layerComposed.width() - 5, layerComposed.height() - 5),
+             direct.pixelColor(direct.width() - 5, direct.height() - 5));
+  }
+  void desktopFinishUsesWallpaperAndFallsBackToTheme() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString wallPath = dir.filePath("wall.png");
+    QImage wall(320, 200, QImage::Format_ARGB32_Premultiplied);
+    wall.fill(QColor("#149944"));
+    QVERIFY(wall.save(wallPath, "PNG"));
+
+    QImage source(400, 300, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor("#111111"));
+
+    Frame::Prepared withWall = Frame::prepare(source, {}, false);
+    withWall.desktop = Frame::DesktopBackdrop{wallPath, QColor("#101018"), QColor("#ff0000"), true};
+    const QImage framedWall = Frame::compose(withWall, {6, 0.08, 0});
+    const QColor wallCorner = framedWall.pixelColor(10, 10);
+    QVERIFY2(wallCorner.green() > wallCorner.red() + 40 && wallCorner.green() > wallCorner.blue() + 20,
+             qPrintable(wallCorner.name()));
+
+    // Missing/non-image wallpaper falls back cleanly to theme colors.
+    Frame::Prepared withTheme = Frame::prepare(source, {}, false);
+    withTheme.desktop = Frame::DesktopBackdrop{dir.filePath("video.mp4"), QColor("#1a1030"), QColor("#4488ff"), true};
+    const QImage framedTheme = Frame::compose(withTheme, {6, 0.08, 0});
+    const QColor themeCorner = framedTheme.pixelColor(framedTheme.width() - 10, 10);
+    QVERIFY2(themeCorner.blue() > themeCorner.green() && themeCorner.blue() > themeCorner.red(),
+             qPrintable(themeCorner.name()));
   }
 };
 QTEST_MAIN(RendererTest)
