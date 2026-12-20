@@ -109,6 +109,47 @@ Window {
                     }
                     Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
                     Text { text: "SOUND AND DETAILS"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 10; font.letterSpacing: 0.8 }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: aiPrepCol.implicitHeight + 18
+                        radius: theme.radius
+                        color: recorder.recordForAi ? theme.alpha(theme.accent, 0.12) : theme.controlFill
+                        border.width: 1
+                        border.color: recorder.recordForAi ? theme.alpha(theme.accent, 0.55) : theme.controlBorder
+                        ColumnLayout {
+                            id: aiPrepCol
+                            anchors.fill: parent
+                            anchors.margins: 9
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Glyph {
+                                    name: "spark"
+                                    ink: recorder.recordForAi ? theme.accent : theme.muted
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                }
+                                RecordToggle {
+                                    objectName: "recordForAiToggle"
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: "Prepare for AI agent"
+                                    checked: recorder.recordForAi
+                                    onToggled: recorder.recordForAi = checked
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 24
+                                text: "Turns on mic and pointer path, and highlights Export for AI when you stop."
+                                color: theme.muted
+                                font.family: theme.fontFamily
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: optionsScroll.availableWidth < 480 ? 1 : 2
@@ -178,7 +219,7 @@ Window {
                     RecordToggle {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Record pointer path for smart zoom suggestions"
+                        text: "Record pointer path (smart zooms & AI export)"
                         checked: recorder.recordPointerTelemetry
                         onToggled: recorder.recordPointerTelemetry = checked
                     }

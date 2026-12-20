@@ -375,8 +375,11 @@ pointer path recording is enabled in recording setup), and press **S** for
 timed **Spotlight** cutouts. Turning on **Keep voice and computer sound on
 separate tracks** in recording setup unlocks a single **Mix** balance control
 with a timeline waveform and one-click undoable silence cuts; raw separate-track
-files play desktop audio only until mixed and exported in Omaframe. Use
-**Export for AI** to write a local [AREC 1.4](https://arecformat.org/spec)
+files play desktop audio only until mixed and exported in Omaframe. Toggle
+**For AI** (`A` on the recording bar, or **Prepare for AI agent** in recording
+options) before recording to turn on your microphone and pointer path
+automatically and highlight **Export for AI** (`Ctrl+Shift+E`) when you stop.
+Use **Export for AI** to write a local [AREC 1.4](https://arecformat.org/spec)
 folder (`recording.arec`, redacted keyframe JPEGs, cursor telemetry, and an
 optional local voice transcript via `voxtype` or `whisper-cli`) with automatic
 OCR secret checks before copying the path for a coding agent.

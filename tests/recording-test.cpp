@@ -778,6 +778,38 @@ while True:
    r.stop();QTRY_COMPARE_WITH_TIMEOUT(r.state(),QString("saved"),5000);
    qunsetenv("OMAFRAME_TEST_LAYERS");
  }
+ void prepareForAiEnablesCaptureSignalsAndResetsOnCancelOrConsume() {
+   Recorder r;r.prepare();QTRY_COMPARE(r.state(),QString("setup"));
+   r.setDesktopAudio(true);
+   r.setMicAudio(false);
+   r.setSeparateAudioTracks(false);
+   r.setRecordPointerTelemetry(false);
+   QVERIFY(!r.recordForAi());
+   r.setRecordForAi(true);
+   QVERIFY(r.recordForAi());
+   QVERIFY(r.micAudio());
+   QVERIFY(r.recordPointerTelemetry());
+   QVERIFY(r.separateAudioTracks());
+   QVERIFY(r.takeRecordForAi());
+   QVERIFY(!r.recordForAi());
+   QVERIFY(!r.takeRecordForAi());
+   // Cancelling setup clears the one-shot AI recording flag.
+   r.setRecordForAi(true);
+   QVERIFY(r.recordForAi());
+   r.cancel();
+   QVERIFY(!r.recordForAi());
+   // Without an available microphone, Prepare for AI still enables pointer path
+   // without forcing micAudio on and blocking recording.
+   QSettings().setValue("record/micSource", "missing_mic_id");
+   Recorder noMic;noMic.prepare();QTRY_COMPARE(noMic.state(),QString("setup"));
+   noMic.setMicAudio(false);
+   noMic.setRecordPointerTelemetry(false);
+   noMic.setRecordForAi(true);
+   QVERIFY(noMic.recordForAi());
+   QVERIFY(noMic.recordPointerTelemetry());
+   QVERIFY(!noMic.micAudio());
+   QSettings().remove("record/micSource");
+ }
  void cleanupTestCase() {qputenv("PATH",oldPath);}
 };
 QTEST_GUILESS_MAIN(RecordingTest)

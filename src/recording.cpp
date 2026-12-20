@@ -492,6 +492,41 @@ OPTION(setSeparateAudioTracks, bool, m_separateAudioTracks,
        "record/separateAudioTracks")
 OPTION(setRecordPointerTelemetry, bool, m_recordPointerTelemetry,
        "record/pointerTelemetry")
+void Recorder::setRecordForAi(bool enabled) {
+  if (active() || m_recordForAi == enabled)
+    return;
+  m_recordForAi = enabled;
+  if (enabled) {
+    // Enable pointer path and microphone (when an available mic is present) so
+    // the finished clip is ready for Export for AI without blocking recording
+    // on machines with no microphone connected.
+    if (!m_recordPointerTelemetry) {
+      m_recordPointerTelemetry = true;
+      QSettings().setValue("record/pointerTelemetry", true);
+    }
+    const bool hasUsableMic = m_mic >= 0 && m_mic < m_mics.size();
+    if (hasUsableMic) {
+      if (!m_microphone) {
+        m_microphone = true;
+        QSettings().setValue("record/microphone", true);
+      }
+      if (m_desktop && !m_separateAudioTracks) {
+        m_separateAudioTracks = true;
+        QSettings().setValue("record/separateAudioTracks", true);
+      }
+    }
+    updateSetupStatus();
+  }
+  emit changed();
+}
+bool Recorder::takeRecordForAi() {
+  const bool was = m_recordForAi;
+  if (m_recordForAi) {
+    m_recordForAi = false;
+    emit changed();
+  }
+  return was;
+}
 void Recorder::setMicrophone(int i) {
   if (!active() && i >= 0 && i < m_mics.size()) {
     m_mic = i;
@@ -637,6 +672,16 @@ void Recorder::prepare(bool showSetup) {
             for (int i = 0; i < m_mics.size(); ++i)
               if (m_mics[i].toMap().value("id").toString() == wanted)
                 m_mic = i;
+            if (m_recordForAi && m_mic >= 0 && m_mic < m_mics.size()) {
+              if (!m_microphone) {
+                m_microphone = true;
+                QSettings().setValue("record/microphone", true);
+              }
+              if (m_desktop && !m_separateAudioTracks) {
+                m_separateAudioTracks = true;
+                QSettings().setValue("record/separateAudioTracks", true);
+              }
+            }
             m_state = "setup";
             updateSetupStatus();
             emit changed();
@@ -1138,6 +1183,7 @@ void Recorder::stop() {
     ++m_generation;
     m_countdownTick.stop();
     m_webcam.suspend();
+    m_recordForAi = false;
     m_state = "idle";
     emit hideRequested();
     emit changed();
@@ -1365,6 +1411,7 @@ void Recorder::cancel() {
   m_webcam.suspend();
   ++m_generation;
   m_pending = {};
+  m_recordForAi = false;
   m_state = "idle";
   emit changed();
   emit dismissRequested();
@@ -1377,6 +1424,7 @@ void Recorder::reset() {
   m_pending = {};
   m_capture = {};
   m_control = m_countdownControl = {};
+  m_recordForAi = false;
   m_state = "idle";
   emit changed();
 }

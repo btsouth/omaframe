@@ -12,6 +12,7 @@ import QtMultimedia
 // numbered step. Nothing here changes the source file.
 Item {
     id: pane
+    signal aiExportRequested()
     property bool shortcutsAllowed: true
     property bool savedCurrent: false
     property bool muted: false
@@ -1440,6 +1441,17 @@ Item {
                             model: ["Best quality (CRF 16)", "Fit under 10 MB (Discord / GitHub)", "Fit under 25 MB (Email / X)"]
                             currentIndex: video.targetSizeMb === 10 ? 1 : video.targetSizeMb === 25 ? 2 : 0
                             onActivated: video.targetSizeMb = [0, 10, 25][currentIndex]
+                        }
+                        StudioButton {
+                            objectName: "panelExportAiButton"
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            text: "Export for AI"
+                            glyph: "spark"
+                            quiet: false
+                            enabled: !video.busy && pane.outputDuration >= 0.1
+                            hint: "Save an AREC 1.4 bundle for coding agents · Ctrl+Shift+E"
+                            onClicked: pane.aiExportRequested()
                         }
                         RowLayout {
                             Layout.fillWidth: true

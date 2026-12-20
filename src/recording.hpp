@@ -89,6 +89,7 @@ class Recorder final : public QObject {
   Q_PROPERTY(bool suppressStartupPop READ suppressStartupPop WRITE setSuppressStartupPop NOTIFY changed)
   Q_PROPERTY(bool separateAudioTracks READ separateAudioTracks WRITE setSeparateAudioTracks NOTIFY changed)
   Q_PROPERTY(bool recordPointerTelemetry READ recordPointerTelemetry WRITE setRecordPointerTelemetry NOTIFY changed)
+  Q_PROPERTY(bool recordForAi READ recordForAi WRITE setRecordForAi NOTIFY changed)
   Q_PROPERTY(int countdown READ countdown WRITE setCountdown NOTIFY changed)
   Q_PROPERTY(QString targetLabel READ targetLabel NOTIFY changed)
   Q_PROPERTY(bool hasTarget READ hasTarget NOTIFY changed)
@@ -124,6 +125,8 @@ public:
   bool suppressStartupPop() const { return m_suppressStartupPop; }
   bool separateAudioTracks() const { return m_separateAudioTracks; }
   bool recordPointerTelemetry() const { return m_recordPointerTelemetry; }
+  bool recordForAi() const { return m_recordForAi; }
+  bool takeRecordForAi();
   int countdown() const { return m_countdown; }
   void setMicrophone(int);
   void setDesktopAudio(bool);
@@ -132,6 +135,7 @@ public:
   void setSuppressStartupPop(bool);
   void setSeparateAudioTracks(bool);
   void setRecordPointerTelemetry(bool);
+  void setRecordForAi(bool);
   void setCountdown(int);
   QString targetLabel() const;
   bool hasTarget() const { return !m_capture.isEmpty(); }
@@ -265,6 +269,7 @@ private:
   bool m_suppressStartupPop = false;
   bool m_separateAudioTracks = false;
   bool m_recordPointerTelemetry = true;
+  bool m_recordForAi = false;
   bool m_frameTimedOut = false;
   bool m_otherRecorder = false;
   bool m_showSetupWhenLoaded = true;

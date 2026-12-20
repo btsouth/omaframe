@@ -38,6 +38,7 @@ ApplicationWindow {
     property bool historyMode: false
     property bool videoMode: false
     property bool recordingReview: false
+    property bool aiRecordingReview: false
     property bool editing: false
     property string tool: "select"
     property string savedSignature: ""
@@ -227,6 +228,7 @@ ApplicationWindow {
             root.editing = false;
             root.videoMode = false;
             root.recordingReview = false;
+            root.aiRecordingReview = false;
             root.tool = "select";
             if (root.historyMode && studio.hasImage) {
                 root.historyMode = false;
@@ -249,6 +251,7 @@ ApplicationWindow {
             root.videoMode = true;
             root.editing = false;
             root.recordingReview = false;
+            root.aiRecordingReview = false;
         }
         function onLoaded() { root.savedSignature = video.savedSignature; root.gifSignature = ""; root.arecSignature = ""; }
         function onGifExported() { root.gifSignature = videoPane.signature; gifMenu.open(); }
@@ -302,6 +305,11 @@ ApplicationWindow {
         sequence: "Ctrl+S"
         enabled: root.shortcutsAllowed && (root.videoMode || studio.hasImage)
         onActivated: root.acceptCurrent()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+E"
+        enabled: root.videoLoaded && root.shortcutsAllowed && !root.working
+        onActivated: aiMenu.open()
     }
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
@@ -1019,7 +1027,7 @@ ApplicationWindow {
                     ActionCard {
                         glyph: "record"
                         title: "Record video"
-                        detail: "Choose what to record, then review, trim and share."
+                        detail: "Record your screen, then frame, trim, or export for AI agents."
                         key: shortcuts.recordKey
                         enabled: !root.working && !recorder.active
                         onActivated: root.requestNavigation("record")
@@ -1752,6 +1760,10 @@ ApplicationWindow {
             onLoaded: {
                 item.shortcutsAllowed = Qt.binding(function() { return root.shortcutsAllowed });
                 item.savedCurrent = Qt.binding(function() { return root.videoSavedCurrent });
+                item.aiExportRequested.connect(function() {
+                    if (!root.working && root.videoLoaded)
+                        aiMenu.open();
+                });
             }
         }
         // Footer
@@ -1838,9 +1850,12 @@ ApplicationWindow {
                     objectName: "editorAiButton"
                     visible: root.videoLoaded
                     text: root.narrow ? "AI" : "Export for AI"
-                    quiet: true
+                    glyph: "spark"
+                    quiet: false
+                    primary: root.aiRecordingReview
+                    implicitHeight: root.aiRecordingReview ? 44 : 36
                     enabled: !root.working
-                    hint: "Save an AREC 1.4 bundle (redacted keyframe JPEGs, cursor track, and optional local transcript) for coding agents"
+                    hint: "Save an AREC 1.4 bundle (redacted keyframe JPEGs, cursor track, and optional local transcript) for coding agents · Ctrl+Shift+E"
                     onClicked: aiMenu.opened ? aiMenu.close() : aiMenu.open()
                     Popup {
                         id: aiMenu
@@ -2108,7 +2123,7 @@ ApplicationWindow {
                         : root.copyOnlyFinish ? "Copy to the clipboard without saving · Ctrl+Enter"
                         : "Copy to the clipboard and save a PNG · Ctrl+Enter or Ctrl+S"
                     glyph: root.videoMode && !root.recordingReview && !root.videoSavedCurrent && !root.videoUnchanged ? "record" : "copy"
-                    primary: true
+                    primary: !(root.videoMode && root.aiRecordingReview)
                     implicitHeight: 44
                     implicitWidth: Math.max(170, implicitContentWidth + 26)
                     enabled: !root.working && (root.videoMode ? root.videoLoaded : !studio.rendering)
