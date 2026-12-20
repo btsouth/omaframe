@@ -31,6 +31,7 @@ Window {
     Shortcut {sequence: "F"; enabled: window.visible && !window.dragging && !studio.scrollSelection; onActivated: window.wholeDisplay()}
     Shortcut {sequence: "D"; enabled: window.visible && !window.dragging && studio.recordingSelection; onActivated: recorder.desktopAudio = !recorder.desktopAudio}
     Shortcut {sequence: "M"; enabled: window.visible && !window.dragging && studio.recordingSelection; onActivated: recorder.micAudio = !recorder.micAudio}
+    Shortcut {sequence: "A"; enabled: window.visible && !window.dragging && studio.recordingSelection; onActivated: recorder.recordForAi = !recorder.recordForAi}
     Shortcut {
         objectName: "screenshotDelayKey"
         sequence: "T"
@@ -388,8 +389,8 @@ Window {
         clip: true
         // Narrow or high-scale displays drop the key hints, then the prompt,
         // so the mode switch always fits on screen.
-        readonly property bool showHints: window.width >= (studio.recordingSelection ? 1600 : 1200)
-        readonly property bool showPrompt: window.width >= (studio.recordingSelection ? 1240 : 920)
+        readonly property bool showHints: window.width >= (studio.recordingSelection ? 1680 : 1200)
+        readonly property bool showPrompt: window.width >= (studio.recordingSelection ? 1320 : 920)
         height: 48
         radius: theme.radius
         color: theme.alpha(theme.background, 1)
@@ -529,6 +530,16 @@ Window {
                 on: recorder.micAudio
                 hint: (recorder.micAudio && recorder.microphone >= 0 ? "Recording from " + recorder.microphones[recorder.microphone].label : "Record your microphone") + " · M. " + meterDescription
                 onActivated: recorder.micAudio = !recorder.micAudio
+            }
+            BarToggle {
+                id: forAiToggle
+                objectName: "forAiToggle"
+                visible: studio.recordingSelection
+                label: window.width < 760 ? "" : "For AI"
+                glyph: "spark"
+                on: recorder.recordForAi
+                hint: "Prepare for AI agents: enables mic and pointer path, and highlights Export for AI when you stop · A"
+                onActivated: recorder.recordForAi = !recorder.recordForAi
             }
             BarToggle {
                 visible: studio.recordingSelection

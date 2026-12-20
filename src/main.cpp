@@ -501,6 +501,7 @@ int main(int argc, char **argv) {
     if (reviewReturnsToStudio) {
       reviewReturnsToStudio = false;
       window->setProperty("recordingReview", false);
+      window->setProperty("aiRecordingReview", false);
       window->setProperty("videoMode", false);
       return;
     }
@@ -731,7 +732,7 @@ int main(int argc, char **argv) {
     if (scrollControl)
       scrollControl->hide();
   });
-  auto openReview = [&](const QUrl &path, bool returnsToStudio) {
+  auto openReview = [&](const QUrl &path, bool returnsToStudio, bool forAi) {
     hideAll();
     studio.leaveQuickMode();
     reviewReturnsToStudio = returnsToStudio;
@@ -742,28 +743,34 @@ int main(int argc, char **argv) {
     video.open(path);
     quickRecordingReview = true;
     window->setProperty("recordingReview", true);
+    window->setProperty("aiRecordingReview", forAi);
     window->show();
     window->requestActivate();
     adjustWindow(window, true);
   };
   bool pendingReviewReturnsToStudio = false;
-  auto requestReview = [&](const QUrl &path, bool returnsToStudio) {
+  bool pendingReviewForAi = false;
+  auto requestReview = [&](const QUrl &path, bool returnsToStudio, bool forAi) {
     pendingReviewReturnsToStudio = returnsToStudio;
+    pendingReviewForAi = forAi;
     requestNavigation("review", path);
   };
   // A recording stopped while a screenshot is being selected, finished or
   // edited opens its review once that screenshot is done.
   QUrl pendingReview;
+  bool queuedReviewForAi = false;
   QObject::connect(&recorder, &Recorder::completed, &app,
                    [&](const QUrl &path) {
+                     const bool forAi = recorder.takeRecordForAi();
                      if (studio.quickMode()) {
                        pendingReview = path;
+                       queuedReviewForAi = forAi;
                        notify("Recording saved",
                               "Its review opens when you finish this screenshot.",
                               QString());
                        return;
                      }
-                     requestReview(path, studio.takeReturnToStudio());
+                     requestReview(path, studio.takeReturnToStudio(), forAi);
                    });
   QObject::connect(&recorder, &Recorder::dismissRequested, &app, [&] {
     hideRecorderSurfaces();
@@ -868,8 +875,10 @@ int main(int argc, char **argv) {
     });
     if (!pendingReview.isEmpty() && !recorder.active()) {
       const QUrl review = pendingReview;
+      const bool forAi = queuedReviewForAi;
       pendingReview.clear();
-      requestReview(review, returning);
+      queuedReviewForAi = false;
+      requestReview(review, returning, forAi);
     } else if (returning)
       showStudioWindow();
   });
@@ -994,9 +1003,11 @@ int main(int argc, char **argv) {
     const bool returning = !recorder.active() && studio.takeReturnToStudio();
     if (!pendingReview.isEmpty() && !recorder.active()) {
       const QUrl review = pendingReview;
+      const bool forAi = queuedReviewForAi;
       pendingReview.clear();
+      queuedReviewForAi = false;
       notifyScreenshot();
-      requestReview(review, returning);
+      requestReview(review, returning, forAi);
       return;
     }
     if (returning) {
@@ -1016,6 +1027,7 @@ int main(int argc, char **argv) {
           if (window) {
             window->setProperty("videoMode", false);
             window->setProperty("recordingReview", false);
+            window->setProperty("aiRecordingReview", false);
           }
         }
         mark("capture pixels ready");
@@ -1094,8 +1106,10 @@ int main(int argc, char **argv) {
                        if (cmd != "open" && cmd != "clipboard" &&
                            cmd != "review" && cmd != "video-draft")
                          window->setProperty("videoMode", false);
-                       if (cmd != "open" && cmd != "clipboard")
+                       if (cmd != "open" && cmd != "clipboard") {
                          window->setProperty("recordingReview", false);
+                         window->setProperty("aiRecordingReview", false);
+                       }
                      }
                      if (!(cmd == "capture" && seconds > 0) &&
                          cmd != "open" && cmd != "clipboard")
@@ -1137,7 +1151,8 @@ int main(int argc, char **argv) {
                      } else if (cmd == "scroll")
                        studio.captureScroll();
                      else if (cmd == "review")
-                       openReview(path, pendingReviewReturnsToStudio);
+                       openReview(path, pendingReviewReturnsToStudio,
+                                  pendingReviewForAi);
                      else if (cmd == "video-draft") {
                        video.resumeDraft(path.toString());
                        showStudioWindow();
