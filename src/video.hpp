@@ -91,6 +91,16 @@ class Video : public QObject {
   Q_PROPERTY(int targetSizeMb READ targetSizeMb WRITE setTargetSizeMb NOTIFY changed)
   Q_PROPERTY(bool hasOmacut READ hasOmacut CONSTANT)
   Q_PROPERTY(bool hasPointerTrack READ hasPointerTrack NOTIFY changed)
+  /** True when this recording carries separate desktop (0) and mic (1) tracks. */
+  Q_PROPERTY(bool hasDualAudio READ hasDualAudio NOTIFY changed)
+  /** Balance between desktop (-1) and voice (+1) on dual-track recordings. */
+  Q_PROPERTY(double voiceBalance READ voiceBalance WRITE setVoiceBalance NOTIFY changed)
+  /** Source URL for live preview: mixed audio proxy on dual-track recordings,
+   *  otherwise the source recording directly. */
+  Q_PROPERTY(QUrl playbackSource READ playbackSource NOTIFY changed)
+  /** 160 normalized mono peak buckets (0..1) for the timeline waveform. */
+  Q_PROPERTY(QVariantList waveform READ waveform NOTIFY changed)
+  Q_PROPERTY(bool detectingSilences READ detectingSilences NOTIFY changed)
   Q_PROPERTY(QVariantMap editState READ editState NOTIFY changed)
   Q_PROPERTY(QVariantList drafts READ drafts NOTIFY draftsChanged)
   Q_PROPERTY(QString draftSignature READ draftSignature NOTIFY changed)
@@ -157,6 +167,17 @@ public:
   /** Adds editable Zoom Regions derived from recorded pointer dwell clusters
    *  in one undoable step. Returns the number of suggestions added. */
   Q_INVOKABLE int suggestZooms();
+  bool hasDualAudio() const { return m_hasDualAudio; }
+  double voiceBalance() const { return m_voiceBalance; }
+  void setVoiceBalance(double balance);
+  QUrl playbackSource() const {
+    return m_audioProxy.isEmpty() ? m_source : m_audioProxy;
+  }
+  QVariantList waveform() const { return m_waveform; }
+  bool detectingSilences() const { return m_detectingSilences; }
+  /** Runs FFmpeg silencedetect and emits silencesSuggested(ranges) for
+   *  reviewable, undoable cuts. */
+  Q_INVOKABLE void detectSilences();
   Q_INVOKABLE void grabFrame(double seconds);
   /** Launches Omacut on the exported clip (or source recording). */
   Q_INVOKABLE bool openInOmacut();
@@ -210,8 +231,15 @@ signals:
   void opened();
   void draftsChanged();
   void frameGrabbed(const QImage &image, const QString &name);
+  void silencesSuggested(const QVariantList &ranges);
 
 private:
+  enum class AudioPolicy { PreserveTracks, MixToStereo, Muted };
+  AudioPolicy exportAudioPolicy(bool mute) const;
+  void readAudioRoles();
+  void makeWaveform();
+  void scheduleAudioProxy();
+  void rebuildAudioProxy();
   void exportEditedAs(double start, double end, bool mute,
                       const QVariantList &removedRanges, bool gif,
                       double bitrateScale = 1.0);
@@ -244,6 +272,17 @@ private:
   QColor m_adaptiveHue;
   Frame::DesktopBackdrop m_desktopBackdrop;
   PointerTelemetry::Track m_pointerTrack;
+  bool m_hasDualAudio = false;
+  double m_voiceBalance = 0.0;
+  QVariantList m_waveform;
+  bool m_detectingSilences = false;
+  QTimer m_audioProxyTimer;
+  std::unique_ptr<QTemporaryDir> m_audioProxyDir;
+  QUrl m_audioProxy;
+  int m_audioProxyGen = 0;
+  int m_waveformGen = 0;
+  int m_silenceGen = 0;
+  int m_exportExpectedAudio = 0;
   int m_maxOutputHeight = 0;
   int m_targetSizeMb = 0;
   double m_exportStart = 0, m_exportEnd = 0;

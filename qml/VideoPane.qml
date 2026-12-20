@@ -36,12 +36,12 @@ Item {
     // Giving a player the source it already has stops it, and video's
     // changed signal covers much more than its sources. These notify only
     // when the source itself changes.
-    readonly property url playerSource: video.source
+    readonly property url playerSource: video.playbackSource
     readonly property url cameraPlayerSource: video.cameraSource
     readonly property bool editable: loaded && !video.busy && !loadingEditState
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     readonly property string cutsJson: JSON.stringify(cuts.map(c => [c.start.toFixed(3), c.end.toFixed(3)]))
-    readonly property string frameJson: JSON.stringify([video.frameEnabled, video.frameStyle, video.frameAspect, video.framePadding.toFixed(3), video.maxOutputHeight, video.targetSizeMb])
+    readonly property string frameJson: JSON.stringify([video.frameEnabled, video.frameStyle, video.frameAspect, video.framePadding.toFixed(3), video.maxOutputHeight, video.targetSizeMb, video.voiceBalance.toFixed(2)])
     readonly property string marksJson: JSON.stringify(video.marks.annotations) + "," + JSON.stringify(video.marks.cropBounds) + "," + JSON.stringify(video.cameraLayout) + "," + frameJson
     readonly property string signature: "[" + JSON.stringify(clipStart.toFixed(3)) + "," + JSON.stringify(clipEnd.toFixed(3)) + "," + (muted ? "true" : "false") + "," + cutsJson + "," + marksJson + "]"
     // The mark tool: select, blur, redact, arrow, box, text or step.
@@ -489,9 +489,32 @@ Item {
                     }
                 });
         }
+        function onSilencesSuggested(ranges) {
+            if (!pane.editable || !ranges || ranges.length === 0)
+                return;
+            pane.pause();
+            pane.pushUndo();
+            let merged = pane.cuts.slice();
+            for (const r of ranges) {
+                const s = Math.max(pane.clipStart, r.start);
+                const e = Math.min(pane.clipEnd, r.end);
+                if (e - s >= 0.1)
+                    merged.push({ start: s, end: e });
+            }
+            merged.sort((a, b) => a.start - b.start);
+            let compact = [];
+            for (const c of merged) {
+                if (compact.length > 0 && c.start <= compact[compact.length - 1].end + 0.05)
+                    compact[compact.length - 1].end = Math.max(compact[compact.length - 1].end, c.end);
+                else
+                    compact.push({ start: c.start, end: c.end });
+            }
+            pane.cuts = compact;
+            pane.clearSelection();
+        }
     }
 
-    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened
+    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened || soundMenu.opened
     readonly property bool keys: visible && editable && shortcutsAllowed && !typing && !popupOpen && !markCanvas.dragging && !markLane.dragging
     Shortcut { sequence: "Space"; enabled: pane.keys; onActivated: pane.togglePlay() }
     Shortcut { sequence: "F"; enabled: pane.keys; onActivated: video.frameEnabled = !video.frameEnabled }
@@ -1299,6 +1322,59 @@ Item {
                     : pane.muted ? "The saved video will be silent. Click to keep the sound." : "Click to save the video without sound"
                 onClicked: pane.toggleSound()
             }
+            StudioButton {
+                id: soundMenuButton
+                visible: video.audioTracks > 0
+                text: video.detectingSilences ? "Scanning…" : (video.hasDualAudio ? "Mix" : "Silences")
+                quiet: true
+                implicitHeight: 36
+                enabled: pane.editable && !video.detectingSilences
+                hint: video.hasDualAudio ? "Adjust voice/computer balance or suggest silence cuts" : "Find silent pauses and suggest cuts (undoable)"
+                onClicked: {
+                    if (video.hasDualAudio)
+                        soundMenu.opened ? soundMenu.close() : soundMenu.open();
+                    else
+                        video.detectSilences();
+                }
+                Popup {
+                    id: soundMenu
+                    y: -height - 8
+                    x: Math.min(0, parent.width - width)
+                    width: 280; padding: 16; modal: true; focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle { color: theme.alpha(theme.background, 1); radius: theme.radius; border.width: 2; border.color: theme.frame }
+                    contentItem: ColumnLayout {
+                        spacing: 10
+                        Text { text: "Sound balance"; color: theme.text; font.pixelSize: 14; font.weight: Font.Medium }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Caption { text: "COMPUTER" }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: Math.abs(video.voiceBalance) < 0.05 ? "Balanced" : (video.voiceBalance > 0 ? "More voice" : "More computer")
+                                color: theme.selectedText; font.pixelSize: 11
+                            }
+                            Item { Layout.fillWidth: true }
+                            Caption { text: "VOICE" }
+                        }
+                        ThemedSlider {
+                            Layout.fillWidth: true
+                            from: -1; to: 1; stepSize: 0.05
+                            value: video.voiceBalance
+                            onMoved: video.voiceBalance = value
+                        }
+                        StudioButton {
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            text: video.detectingSilences ? "Scanning…" : "Suggest silence cuts"
+                            glyph: "cut"
+                            quiet: true
+                            enabled: !video.detectingSilences
+                            onClicked: { soundMenu.close(); video.detectSilences(); }
+                        }
+                    }
+                }
+            }
         }
 
         RowLayout {
@@ -1617,6 +1693,33 @@ Item {
                                 Behavior on opacity {
                                     NumberAnimation { duration: 220 }
                                 }
+                            }
+                        }
+                    }
+                    // Subtle audio waveform along the bottom of the filmstrip.
+                    Canvas {
+                        id: waveformCanvas
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: Math.round(parent.height * 0.42)
+                        visible: video.waveform.length > 0 && !pane.muted
+                        onVisibleChanged: if (visible) requestPaint()
+                        onWidthChanged: if (visible) requestPaint()
+                        Connections {
+                            target: video
+                            function onChanged() { if (waveformCanvas.visible) waveformCanvas.requestPaint(); }
+                        }
+                        onPaint: {
+                            let c = getContext("2d");
+                            c.reset();
+                            const peaks = video.waveform;
+                            if (!peaks || peaks.length === 0) return;
+                            c.fillStyle = theme.alpha(theme.accent, 0.55);
+                            const barW = width / peaks.length;
+                            for (let i = 0; i < peaks.length; ++i) {
+                                const h = Math.max(2, peaks[i] * (height - 2));
+                                c.fillRect(i * barW, height - h, Math.max(1, barW - 1), h);
                             }
                         }
                     }

@@ -88,8 +88,10 @@ QString Recording::keptNote(const QString &path) {
          ".";
 }
 QStringList Recording::arguments(const QString &target, const QString &path,
-                                 const AudioSnapshot &audio, bool cursor) {
-  return arguments(target, path, audio.sound, audio.mic, cursor);
+                                 const AudioSnapshot &audio, bool cursor,
+                                 bool separateTracks) {
+  return arguments(target, path, audio.sound, audio.mic, cursor,
+                   separateTracks);
 }
 
 Recording::Placement Recording::placeStop(const QList<Display> &displays,
@@ -179,7 +181,7 @@ Recording::Placement Recording::placeCountdown(const QList<Display> &displays,
 }
 QStringList Recording::arguments(const QString &target, const QString &path,
                                  const QString &desktop, const QString &mic,
-                                 bool cursor) {
+                                 bool cursor, bool separateTracks) {
   QStringList args{"-w",
                    target,
                    "-k",
@@ -198,13 +200,17 @@ QStringList Recording::arguments(const QString &target, const QString &path,
                    "yes",
                    "-o",
                    path};
-  QStringList audio;
-  if (!desktop.isEmpty())
-    audio << desktop;
-  if (!mic.isEmpty())
-    audio << mic;
-  if (!audio.isEmpty())
-    args << "-a" << audio.join('|') << "-ac" << "aac";
+  if (separateTracks && !desktop.isEmpty() && !mic.isEmpty()) {
+    args << "-a" << desktop << "-a" << mic << "-ac" << "aac";
+  } else {
+    QStringList audio;
+    if (!desktop.isEmpty())
+      audio << desktop;
+    if (!mic.isEmpty())
+      audio << mic;
+    if (!audio.isEmpty())
+      args << "-a" << audio.join('|') << "-ac" << "aac";
+  }
   return args;
 }
 QPair<QString, QStringList>
@@ -248,6 +254,8 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
   m_microphone = s.value("record/microphone", false).toBool();
   m_cursor = s.value("record/cursor", true).toBool();
   m_suppressStartupPop = s.value("record/suppressStartupPop", false).toBool();
+  m_separateAudioTracks =
+      s.value("record/separateAudioTracks", false).toBool();
   m_countdown = std::clamp(s.value("record/countdown", 3).toInt(), 0, 5);
   m_preferredMic = s.value("record/micSource").toString();
   // If Omaframe itself dies, ask the recorder to finish its file instead of
@@ -472,6 +480,8 @@ OPTION(setMicAudio, bool, m_microphone, "record/microphone")
 OPTION(setCursor, bool, m_cursor, "record/cursor")
 OPTION(setSuppressStartupPop, bool, m_suppressStartupPop,
        "record/suppressStartupPop")
+OPTION(setSeparateAudioTracks, bool, m_separateAudioTracks,
+       "record/separateAudioTracks")
 void Recorder::setMicrophone(int i) {
   if (!active() && i >= 0 && i < m_mics.size()) {
     m_mic = i;
@@ -852,6 +862,7 @@ void Recorder::start() {
   s.setValue("record/microphone", m_microphone);
   s.setValue("record/cursor", m_cursor);
   s.setValue("record/suppressStartupPop", m_suppressStartupPop);
+  s.setValue("record/separateAudioTracks", m_separateAudioTracks);
   s.setValue("record/countdown", m_countdown);
   if (m_mic >= 0)
     s.setValue("record/micSource", m_mics[m_mic].toMap().value("id"));
@@ -933,9 +944,24 @@ void Recorder::launch() {
           return;
         }
         m_clock.start();
+        const bool dualTracks = m_separateAudioTracks &&
+                                !m_audioSession.sound.isEmpty() &&
+                                !m_audioSession.mic.isEmpty();
+        if (dualTracks) {
+          QSaveFile audioMeta(m_path + ".audio.json");
+          const QByteArray bytes =
+              QJsonDocument(QJsonObject{
+                                {"version", 1},
+                                {"tracks", QJsonArray{"desktop", "mic"}}})
+                  .toJson(QJsonDocument::Compact);
+          if (audioMeta.open(QIODevice::WriteOnly) &&
+              audioMeta.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+              audioMeta.write(bytes) == bytes.size())
+            audioMeta.commit();
+        }
         const auto [program, arguments] = Recording::recorderCommand(
-            Recording::arguments(m_target, m_path,
-                                 m_audioSession, m_cursor) +
+            Recording::arguments(m_target, m_path, m_audioSession, m_cursor,
+                                 dualTracks) +
             QStringList{"-ipc", m_controlDir->filePath("control.sock")});
         m_process.start(program, arguments);
         m_startupCheck.start();
