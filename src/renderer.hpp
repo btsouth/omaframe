@@ -4,8 +4,21 @@
 #include <QRectF>
 #include <QString>
 #include <QVector>
+#include <optional>
 
 namespace Frame {
+struct DesktopBackdrop {
+  QString wallpaperPath;
+  QColor background;
+  QColor accent;
+  bool valid = false;
+  bool operator==(const DesktopBackdrop &) const = default;
+};
+/** Updates the shared Omarchy desktop wallpaper/theme backdrop used by the
+ *  Desktop finish when a caller does not supply an explicit snapshot. */
+void setDesktopBackdrop(const DesktopBackdrop &backdrop);
+DesktopBackdrop desktopBackdrop();
+
 struct Edit {
   QString type;
   QPointF from;
@@ -56,6 +69,49 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
  *  and which ends close to its content. Zero on edges that are not flat or
  *  already have room. */
 QMargins edgeRoom(const QImage &source);
+/** Dominant hue for the Adaptive finish; neutral gray for desaturated images. */
+QColor dominantHue(const QImage &image);
+/** Shared geometry for framing both screenshots and videos. */
+struct Layout {
+  QSize fullSize;
+  QSize canvasSize;
+  QRectF cardRect;
+  double cornerRadius = 0;
+  double scale = 1.0;
+  bool raw = false;
+  bool operator==(const Layout &) const = default;
+};
+struct ShadowCache {
+  QSize size;
+  QRectF rect;
+  double radius = 0;
+  int blur = 0;
+  QImage mask;
+};
+/** Precomputed framing layers that QML video preview and FFmpeg export share
+ *  with the screenshot compositor. */
+struct Assets {
+  Layout layout;
+  /** Opaque backdrop plus drop shadow, sized to `layout.canvasSize`. */
+  QImage backdrop;
+  /** White antialiased rounded-rect mask on transparent, sized to
+   *  `layout.canvasSize`. */
+  QImage contentMask;
+  /** Hairline card border on transparent, sized to `layout.canvasSize`. */
+  QImage foreground;
+};
+/** Computes canvas and card geometry for an already edge-padded source size.
+ *  When `evenDimensions` is true (for H.264/yuv420p video), `canvasSize` is
+ *  rounded to even pixels and `cardRect` is centered inside it. */
+Layout computeLayout(QSize framedSourceSize, const Options &options,
+                     int maximumEdge = 0, qint64 maximumPixels = 0,
+                     bool evenDimensions = false);
+/** Renders reusable backdrop, content mask and foreground border layers for
+ *  `layout`. Passing `desktop` overrides the shared desktop backdrop snapshot. */
+Assets renderAssets(const Layout &layout, const Options &options,
+                    const QColor &adaptiveHue = {},
+                    ShadowCache *sharedShadow = nullptr,
+                    const DesktopBackdrop *desktop = nullptr);
 /** Precomputed framing inputs so composing multiple styles or options for the
  *  same source avoids repeated edge inspection, padding, and hue sampling. */
 struct Prepared {
@@ -66,6 +122,7 @@ struct Prepared {
   QMargins room;
   QColor adaptiveHue;
   bool hasAdaptiveHue = false;
+  std::optional<DesktopBackdrop> desktop;
 };
 Prepared prepare(const QImage &capture);
 Prepared prepare(const QImage &capture, QMargins room, bool computeHue = false);
@@ -77,13 +134,6 @@ Prepared scaledPrepared(const Prepared &prepared, int maxEdge);
  *  Size caps apply after framing and before allocating the result. */
 QImage compose(const QImage &source, const Options &options,
                int maximumEdge = 0, qint64 maximumPixels = 0);
-struct ShadowCache {
-  QSize size;
-  QRectF rect;
-  double radius = 0;
-  int blur = 0;
-  QImage mask;
-};
 /** Same as compose(source, ...), reusing precomputed framing inputs and an
  *  optional quarter-resolution shadow mask across styles with matching layout. */
 QImage compose(const Prepared &prepared, const Options &options,

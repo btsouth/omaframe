@@ -248,7 +248,19 @@ int main(int argc, char **argv) {
     QGuiApplication::setPalette(palette);
   };
   applyPalette();
-  QObject::connect(&theme, &OmarchyTheme::changed, &app, applyPalette);
+  auto syncDesktopBackdrop = [&theme, &studio] {
+    const Frame::DesktopBackdrop next{theme.wallpaperPath(), theme.background(),
+                                      theme.accent(), true};
+    if (next == Frame::desktopBackdrop())
+      return;
+    Frame::setDesktopBackdrop(next);
+    studio.refreshDesktopBackdrop();
+  };
+  syncDesktopBackdrop();
+  QObject::connect(&theme, &OmarchyTheme::changed, &app, [&] {
+    applyPalette();
+    syncDesktopBackdrop();
+  });
   FilePicker filePicker([&] { return studio.outputDirectory(); },
                         [&] { return video.outputDirectory(); });
   QQmlApplicationEngine engine;

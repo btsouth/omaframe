@@ -1,7 +1,11 @@
 #include "renderer.hpp"
+#include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
+#include <QImageReader>
 #include <QLinearGradient>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
@@ -13,9 +17,134 @@
 #include <vector>
 
 namespace Frame {
+namespace {
+QMutex g_desktopMutex;
+DesktopBackdrop g_desktopBackdrop;
+struct CachedWallpaper {
+  QString path;
+  qint64 mtime = 0;
+  qint64 size = 0;
+  QImage blurred;
+};
+CachedWallpaper g_wallpaperCache;
+
+// Three-pass separable box blur over a small RGB/ARGB image, used once when
+// caching the Omarchy desktop wallpaper so foreground content reads crisply.
+QImage softBlurImage(const QImage &input, int radius) {
+  QImage img = input.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  if (img.isNull() || radius <= 0)
+    return img;
+  const int w = img.width(), h = img.height();
+  QImage tmp(w, h, QImage::Format_ARGB32_Premultiplied);
+  if (tmp.isNull())
+    return img;
+  const int denom = radius * 2 + 1;
+  for (int pass = 0; pass < 3; ++pass) {
+    for (int y = 0; y < h; ++y) {
+      const auto *src = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+      auto *dst = reinterpret_cast<QRgb *>(tmp.scanLine(y));
+      int r = 0, g = 0, b = 0;
+      for (int x = -radius; x <= radius; ++x) {
+        const QRgb px = src[std::clamp(x, 0, w - 1)];
+        r += qRed(px);
+        g += qGreen(px);
+        b += qBlue(px);
+      }
+      for (int x = 0; x < w; ++x) {
+        dst[x] = qRgb(r / denom, g / denom, b / denom);
+        const QRgb rem = src[std::clamp(x - radius, 0, w - 1)];
+        const QRgb add = src[std::clamp(x + radius + 1, 0, w - 1)];
+        r += qRed(add) - qRed(rem);
+        g += qGreen(add) - qGreen(rem);
+        b += qBlue(add) - qBlue(rem);
+      }
+    }
+    for (int x = 0; x < w; ++x) {
+      int r = 0, g = 0, b = 0;
+      for (int y = -radius; y <= radius; ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(
+            tmp.constScanLine(std::clamp(y, 0, h - 1)));
+        const QRgb px = row[x];
+        r += qRed(px);
+        g += qGreen(px);
+        b += qBlue(px);
+      }
+      for (int y = 0; y < h; ++y) {
+        auto *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+        row[x] = qRgb(r / denom, g / denom, b / denom);
+        const auto *remRow = reinterpret_cast<const QRgb *>(
+            tmp.constScanLine(std::clamp(y - radius, 0, h - 1)));
+        const auto *addRow = reinterpret_cast<const QRgb *>(
+            tmp.constScanLine(std::clamp(y + radius + 1, 0, h - 1)));
+        r += qRed(addRow[x]) - qRed(remRow[x]);
+        g += qGreen(addRow[x]) - qGreen(remRow[x]);
+        b += qBlue(addRow[x]) - qBlue(remRow[x]);
+      }
+    }
+  }
+  return img;
+}
+
+QImage loadDesktopWallpaper(const QString &path) {
+  if (path.isEmpty())
+    return {};
+  const QFileInfo info(path);
+  if (!info.isFile())
+    return {};
+  const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
+  const qint64 size = info.size();
+  {
+    QMutexLocker lock(&g_desktopMutex);
+    if (g_wallpaperCache.path == path && g_wallpaperCache.mtime == mtime &&
+        g_wallpaperCache.size == size && !g_wallpaperCache.blurred.isNull())
+      return g_wallpaperCache.blurred;
+  }
+  QImageReader reader(path);
+  reader.setAutoTransform(true);
+  if (!reader.canRead())
+    return {};
+  // Decode at a modest ceiling (max 640px) before blurring so 4K/8K wallpapers
+  // stay fast and low-memory while looking velvety smooth once scaled up.
+  QSize natural = reader.size();
+  if (natural.isValid() && std::max(natural.width(), natural.height()) > 640) {
+    natural.scale(640, 640, Qt::KeepAspectRatio);
+    reader.setScaledSize(natural);
+  }
+  QImage raw = reader.read();
+  if (raw.isNull())
+    return {};
+  if (std::max(raw.width(), raw.height()) > 640)
+    raw = raw.scaled(640, 640, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  const int blur = std::clamp(std::min(raw.width(), raw.height()) / 42, 4, 14);
+  QImage blurred = softBlurImage(raw, blur);
+  {
+    QMutexLocker lock(&g_desktopMutex);
+    g_wallpaperCache = {path, mtime, size, blurred};
+  }
+  return blurred;
+}
+
+QColor mixColor(const QColor &a, const QColor &b, double t) {
+  t = std::clamp(t, 0.0, 1.0);
+  return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
+                          a.greenF() + (b.greenF() - a.greenF()) * t,
+                          a.blueF() + (b.blueF() - a.blueF()) * t, 1.0);
+}
+} // namespace
+
+void setDesktopBackdrop(const DesktopBackdrop &backdrop) {
+  QMutexLocker lock(&g_desktopMutex);
+  g_desktopBackdrop = backdrop;
+}
+
+DesktopBackdrop desktopBackdrop() {
+  QMutexLocker lock(&g_desktopMutex);
+  return g_desktopBackdrop;
+}
+
 QStringList styleNames() {
-  return {"Paper",   "Slate",  "Deep",    "Aurora", "Adaptive",
-          "Outline", "Studio", "Ambient", "Raw"};
+  return {"Paper",   "Slate",   "Deep",  "Aurora", "Adaptive",
+          "Outline", "Desktop", "Ember", "Raw"};
 }
 
 static QRect pixelRect(QSize size, QPointF from, QPointF to) {
@@ -681,66 +810,102 @@ Prepared scaledPrepared(const Prepared &prepared, int maxEdge) {
   return scaled;
 }
 
-QImage compose(const Prepared &prepared, const Options &o, int maxEdge,
-               qint64 maxPixels, ShadowCache *sharedShadow) {
-  const QImage &capture = prepared.source;
-  if (capture.isNull())
+QColor dominantHue(const QImage &image) {
+  return image.isNull() ? QColor("#888888") : hueColor(image);
+}
+
+namespace {
+QSize boundedCanvas(QSize size, int maxEdge, qint64 maxPixels,
+                    bool evenDimensions) {
+  if (size.isEmpty())
     return {};
-  const QSize logicalSource =
-      prepared.sourceSize.isValid() ? prepared.sourceSize : capture.size();
-  const auto bounded = [maxEdge, maxPixels](QSize size) {
-    if (maxEdge > 0 && std::max(size.width(), size.height()) > maxEdge)
-      size.scale(maxEdge, maxEdge, Qt::KeepAspectRatio);
-    const qint64 pixels = qint64(size.width()) * size.height();
-    if (maxPixels > 0 && pixels > maxPixels) {
-      const double ratio = std::sqrt(double(maxPixels) / pixels);
-      size = QSize(std::max(1, int(std::floor(size.width() * ratio))),
-                   std::max(1, int(std::floor(size.height() * ratio))));
-    }
-    return size;
-  };
-  if (o.style == 8) {
-    const QSize target = bounded(logicalSource);
-    return target == capture.size()
-               ? capture
-               : capture.scaled(target, Qt::IgnoreAspectRatio,
-                                Qt::SmoothTransformation);
+  if (maxEdge > 0 && std::max(size.width(), size.height()) > maxEdge)
+    size.scale(maxEdge, maxEdge, Qt::KeepAspectRatio);
+  const qint64 pixels = qint64(size.width()) * size.height();
+  if (maxPixels > 0 && pixels > maxPixels) {
+    const double ratio = std::sqrt(double(maxPixels) / pixels);
+    size = QSize(std::max(1, int(std::floor(size.width() * ratio))),
+                 std::max(1, int(std::floor(size.height() * ratio))));
   }
-  const QImage &source =
-      prepared.framed.isNull() ? capture : prepared.framed;
-  const QSize logicalFramed =
-      prepared.framedSize.isValid() ? prepared.framedSize : source.size();
-  const QSize full = outputSize(logicalFramed, o), target = bounded(full);
-  const double scale = double(target.width()) / full.width();
-  const double w = logicalFramed.width() * scale,
-               h = logicalFramed.height() * scale;
-  const QRectF card((target.width() - w) / 2, (target.height() - h) / 2, w, h);
-  QImage result(target, QImage::Format_ARGB32_Premultiplied);
-  if (result.isNull())
-    return {};
-  result.fill(Qt::transparent);
-  QPainter p(&result);
-  p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+  if (evenDimensions) {
+    const auto even = [](int v) { return std::max(2, (v + 1) & ~1); };
+    size = QSize(even(size.width()), even(size.height()));
+  }
+  return size;
+}
+
+void paintBackdrop(QPainter &p, const QRect &rect, const Options &o,
+                   const QColor &adaptiveHue,
+                   const DesktopBackdrop *desktopOverride) {
+  const int w = rect.width(), h = rect.height();
+  if (o.style == 6) {
+    const DesktopBackdrop active =
+        desktopOverride ? *desktopOverride : desktopBackdrop();
+    const QImage wallpaper = loadDesktopWallpaper(active.wallpaperPath);
+    if (!wallpaper.isNull()) {
+      const QSizeF src = wallpaper.size();
+      const double scale =
+          std::max(double(w) / src.width(), double(h) / src.height());
+      const double drawW = src.width() * scale;
+      const double drawH = src.height() * scale;
+      const QRectF dest(rect.x() + (w - drawW) / 2.0,
+                        rect.y() + (h - drawH) / 2.0, drawW, drawH);
+      p.drawImage(dest, wallpaper);
+      // Subtle edge vignette so the framed capture pops cleanly off busy walls.
+      QRadialGradient vignette(rect.center(), std::max(w, h) * 0.72);
+      vignette.setColorAt(0.0, QColor(0, 0, 0, 18));
+      vignette.setColorAt(1.0, QColor(0, 0, 0, 88));
+      p.fillRect(rect, vignette);
+      return;
+    }
+    // Theme-derived fallback when no static image wallpaper is set (e.g. video
+    // wallpaper, non-Omarchy desktop, or headless tests).
+    const QColor bg =
+        active.valid && active.background.isValid()
+            ? QColor(active.background.red(), active.background.green(),
+                     active.background.blue())
+            : QColor("#18202c");
+    const QColor accent =
+        active.valid && active.accent.isValid()
+            ? QColor(active.accent.red(), active.accent.green(),
+                     active.accent.blue())
+            : QColor("#6b8afd");
+    const QColor first = mixColor(bg, accent, 0.24);
+    const QColor second = mixColor(bg, QColor("#090c12"), 0.32);
+    QLinearGradient gradient(rect.topLeft(), rect.bottomRight());
+    gradient.setColorAt(0.0, first);
+    gradient.setColorAt(1.0, second);
+    p.fillRect(rect, gradient);
+    QRadialGradient glow(rect.x() + w * 0.82, rect.y() + h * 0.14,
+                         std::max(w, h) * 0.85);
+    QColor glowColor = accent;
+    glowColor.setAlpha(115);
+    glow.setColorAt(0.0, glowColor);
+    glow.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, glow);
+    return;
+  }
+
   QColor first, second;
   switch (o.style) {
-  case 0:
-    first = QColor("#f2efe9");
-    second = QColor("#d9d3c8");
+  case 0: // Paper: warm ivory-stone matte
+    first = QColor("#f5f2eb");
+    second = QColor("#dbd5ca");
     break;
-  case 1:
-    first = QColor("#4d5364");
-    second = QColor("#252a37");
+  case 1: // Slate: refined dark neutral graphite
+    first = QColor("#3e4656");
+    second = QColor("#191d26");
     break;
-  case 2:
-    first = QColor("#203d46");
-    second = QColor("#0b1727");
+  case 2: // Deep: midnight ocean teal
+    first = QColor("#133a45");
+    second = QColor("#081421");
     break;
-  case 3:
-    first = QColor("#fad1bd");
-    second = QColor("#8c80c1");
+  case 3: // Aurora: warm sunset-violet mesh
+    first = QColor("#f5b99e");
+    second = QColor("#6d5ea8");
     break;
-  case 4: {
-    QColor c = prepared.hasAdaptiveHue ? prepared.adaptiveHue : hueColor(source);
+  case 4: { // Adaptive: matches capture's dominant hue
+    const QColor c = adaptiveHue.isValid() ? adaptiveHue : QColor("#888888");
     if (c.hsvSaturationF() < 0.01) {
       first = QColor("#dededb");
       second = QColor("#a6a6a2");
@@ -752,79 +917,235 @@ QImage compose(const Prepared &prepared, const Options &o, int maxEdge,
     }
     break;
   }
-  case 5:
-    first = QColor("#f9faf7");
+  case 5: // Outline: minimal flat matte
+    first = QColor("#f8f9f6");
     second = first;
     break;
-  case 6:
-    first = QColor("#c6b7a3");
-    second = QColor("#f2e8d9");
-    break;
-  default:
-    first = QColor("#8595ed");
-    second = QColor("#e8b6d3");
+  default: // Ember (7): deep obsidian-plum twilight with warm amber-rose light
+    first = QColor("#2a1c36");
+    second = QColor("#130e1c");
     break;
   }
-  QLinearGradient gradient(0, 0, target.width(), target.height());
-  gradient.setColorAt(0, first);
-  gradient.setColorAt(1, second);
-  p.fillRect(result.rect(), gradient);
-  if (o.style == 3 || o.style == 7 || o.style == 2) {
-    QRadialGradient glow(target.width() * 0.8, target.height() * 0.05,
-                         target.width() * 0.9);
-    glow.setColorAt(0, o.style == 2 ? QColor(65, 133, 131, 100)
-                                    : QColor(255, 238, 202, 180));
-    glow.setColorAt(1, Qt::transparent);
-    p.fillRect(result.rect(), glow);
+
+  QLinearGradient gradient(rect.topLeft(), rect.bottomRight());
+  gradient.setColorAt(0.0, first);
+  gradient.setColorAt(1.0, second);
+  p.fillRect(rect, gradient);
+
+  if (o.style == 0) {
+    QRadialGradient lift(rect.x() + w * 0.2, rect.y() + h * 0.1,
+                         std::max(w, h) * 0.85);
+    lift.setColorAt(0.0, QColor(255, 255, 255, 70));
+    lift.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, lift);
+  } else if (o.style == 1) {
+    QRadialGradient sheen(rect.x() + w * 0.18, rect.y() + h * 0.08,
+                          std::max(w, h) * 0.8);
+    sheen.setColorAt(0.0, QColor(156, 174, 206, 48));
+    sheen.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, sheen);
+  } else if (o.style == 2) {
+    QRadialGradient glow(rect.x() + w * 0.8, rect.y() + h * 0.08,
+                         std::max(w, h) * 0.85);
+    glow.setColorAt(0.0, QColor(58, 178, 172, 115));
+    glow.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, glow);
+  } else if (o.style == 3) {
+    QRadialGradient glow(rect.x() + w * 0.82, rect.y() + h * 0.08,
+                         std::max(w, h) * 0.88);
+    glow.setColorAt(0.0, QColor(255, 232, 196, 175));
+    glow.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, glow);
+    QRadialGradient depth(rect.x() + w * 0.12, rect.y() + h * 0.92,
+                          std::max(w, h) * 0.72);
+    depth.setColorAt(0.0, QColor(62, 46, 108, 115));
+    depth.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, depth);
+  } else if (o.style == 7) {
+    QRadialGradient ember(rect.x() + w * 0.82, rect.y() + h * 0.16,
+                          std::max(w, h) * 0.8);
+    ember.setColorAt(0.0, QColor(232, 118, 92, 130));
+    ember.setColorAt(0.45, QColor(168, 66, 102, 65));
+    ember.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, ember);
+    QRadialGradient dusk(rect.x() + w * 0.15, rect.y() + h * 0.88,
+                         std::max(w, h) * 0.75);
+    dusk.setColorAt(0.0, QColor(94, 72, 168, 90));
+    dusk.setColorAt(1.0, Qt::transparent);
+    p.fillRect(rect, dusk);
   }
-  if (o.style == 6) {
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(255, 255, 255, 35));
-    QPainterPath shape;
-    shape.moveTo(0, target.height());
-    shape.lineTo(target.width(), target.height() * 0.24);
-    shape.lineTo(target.width(), target.height());
-    p.drawPath(shape);
-  }
-  const double radius = std::min(w, h) * 0.016;
-  if (o.style != 5) {
-    const int divisor = 4;
-    QSize sz((target.width() + divisor - 1) / divisor,
-             (target.height() + divisor - 1) / divisor);
-    QRectF sr(card.x() / divisor, (card.y() + h * 0.025) / divisor, w / divisor,
-              h / divisor);
-    const double shadowRadius = radius / divisor;
-    const int blur = std::max(1, int(std::min(w, h) * 0.028 / divisor));
-    if (sharedShadow) {
-      if (sharedShadow->mask.isNull() || sharedShadow->size != sz ||
-          sharedShadow->rect != sr ||
-          !qFuzzyCompare(sharedShadow->radius + 1.0, shadowRadius + 1.0) ||
-          sharedShadow->blur != blur) {
-        sharedShadow->size = sz;
-        sharedShadow->rect = sr;
-        sharedShadow->radius = shadowRadius;
-        sharedShadow->blur = blur;
-        sharedShadow->mask = shadowMask(sz, sr, shadowRadius, blur);
-      }
-      if (!sharedShadow->mask.isNull())
-        p.drawImage(result.rect(), sharedShadow->mask);
-    } else {
-      const QImage mask = shadowMask(sz, sr, shadowRadius, blur);
-      if (!mask.isNull())
-        p.drawImage(result.rect(), mask);
+}
+
+void paintShadow(QPainter &p, const Layout &layout, const Options &o,
+                 ShadowCache *sharedShadow) {
+  if (layout.raw || o.style == 5)
+    return;
+  const QSize target = layout.canvasSize;
+  const QRectF card = layout.cardRect;
+  const double w = card.width(), h = card.height();
+  const int divisor = 4;
+  const QSize sz((target.width() + divisor - 1) / divisor,
+                 (target.height() + divisor - 1) / divisor);
+  const QRectF sr(card.x() / divisor, (card.y() + h * 0.025) / divisor,
+                  w / divisor, h / divisor);
+  const double shadowRadius = layout.cornerRadius / divisor;
+  const int blur = std::max(1, int(std::min(w, h) * 0.028 / divisor));
+  const QRect rect(QPoint(0, 0), target);
+  if (sharedShadow) {
+    if (sharedShadow->mask.isNull() || sharedShadow->size != sz ||
+        sharedShadow->rect != sr ||
+        !qFuzzyCompare(sharedShadow->radius + 1.0, shadowRadius + 1.0) ||
+        sharedShadow->blur != blur) {
+      sharedShadow->size = sz;
+      sharedShadow->rect = sr;
+      sharedShadow->radius = shadowRadius;
+      sharedShadow->blur = blur;
+      sharedShadow->mask = shadowMask(sz, sr, shadowRadius, blur);
     }
+    if (!sharedShadow->mask.isNull())
+      p.drawImage(rect, sharedShadow->mask);
+  } else {
+    const QImage mask = shadowMask(sz, sr, shadowRadius, blur);
+    if (!mask.isNull())
+      p.drawImage(rect, mask);
   }
+}
+
+void paintForeground(QPainter &p, const Layout &layout, const Options &o) {
+  if (layout.raw)
+    return;
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen(o.style == 5 ? QColor(35, 45, 40, 80)
+                             : QColor(255, 255, 255, 80),
+                std::max(0.7, layout.scale)));
+  p.drawRoundedRect(layout.cardRect, layout.cornerRadius, layout.cornerRadius);
+}
+} // namespace
+
+Layout computeLayout(QSize framedSourceSize, const Options &o, int maxEdge,
+                     qint64 maxPixels, bool evenDimensions) {
+  Layout layout;
+  if (framedSourceSize.isEmpty())
+    return layout;
+  if (o.style == 8) {
+    layout.raw = true;
+    layout.fullSize = framedSourceSize;
+    layout.canvasSize =
+        boundedCanvas(framedSourceSize, maxEdge, maxPixels, evenDimensions);
+    layout.cardRect = QRectF(QPointF(0, 0), QSizeF(layout.canvasSize));
+    layout.scale =
+        double(layout.canvasSize.width()) / std::max(1, framedSourceSize.width());
+    return layout;
+  }
+  const QSize full = outputSize(framedSourceSize, o);
+  const QSize target =
+      boundedCanvas(full, maxEdge, maxPixels, evenDimensions);
+  const double scale =
+      std::min(double(target.width()) / std::max(1, full.width()),
+               double(target.height()) / std::max(1, full.height()));
+  const double w = framedSourceSize.width() * scale;
+  const double h = framedSourceSize.height() * scale;
+  layout.fullSize = full;
+  layout.canvasSize = target;
+  layout.cardRect =
+      QRectF((target.width() - w) / 2.0, (target.height() - h) / 2.0, w, h);
+  layout.cornerRadius = std::min(w, h) * 0.016;
+  layout.scale = scale;
+  layout.raw = false;
+  return layout;
+}
+
+Assets renderAssets(const Layout &layout, const Options &o,
+                    const QColor &adaptiveHue, ShadowCache *sharedShadow,
+                    const DesktopBackdrop *desktop) {
+  Assets assets;
+  assets.layout = layout;
+  if (layout.canvasSize.isEmpty())
+    return assets;
+
+  assets.contentMask =
+      QImage(layout.canvasSize, QImage::Format_ARGB32_Premultiplied);
+  if (!assets.contentMask.isNull()) {
+    assets.contentMask.fill(Qt::transparent);
+    QPainter mp(&assets.contentMask);
+    mp.setRenderHint(QPainter::Antialiasing);
+    mp.setPen(Qt::NoPen);
+    mp.setBrush(Qt::white);
+    if (layout.raw)
+      mp.fillRect(assets.contentMask.rect(), Qt::white);
+    else
+      mp.drawRoundedRect(layout.cardRect, layout.cornerRadius,
+                         layout.cornerRadius);
+  }
+
+  if (layout.raw)
+    return assets;
+
+  assets.backdrop =
+      QImage(layout.canvasSize, QImage::Format_ARGB32_Premultiplied);
+  if (!assets.backdrop.isNull()) {
+    assets.backdrop.fill(Qt::transparent);
+    QPainter bp(&assets.backdrop);
+    bp.setRenderHints(QPainter::Antialiasing |
+                      QPainter::SmoothPixmapTransform);
+    paintBackdrop(bp, assets.backdrop.rect(), o, adaptiveHue, desktop);
+    paintShadow(bp, layout, o, sharedShadow);
+  }
+
+  assets.foreground =
+      QImage(layout.canvasSize, QImage::Format_ARGB32_Premultiplied);
+  if (!assets.foreground.isNull()) {
+    assets.foreground.fill(Qt::transparent);
+    QPainter fp(&assets.foreground);
+    fp.setRenderHint(QPainter::Antialiasing);
+    paintForeground(fp, layout, o);
+  }
+  return assets;
+}
+
+QImage compose(const Prepared &prepared, const Options &o, int maxEdge,
+               qint64 maxPixels, ShadowCache *sharedShadow) {
+  const QImage &capture = prepared.source;
+  if (capture.isNull())
+    return {};
+  const QSize logicalSource =
+      prepared.sourceSize.isValid() ? prepared.sourceSize : capture.size();
+  if (o.style == 8) {
+    const Layout layout =
+        computeLayout(logicalSource, o, maxEdge, maxPixels, false);
+    return layout.canvasSize == capture.size()
+               ? capture
+               : capture.scaled(layout.canvasSize, Qt::IgnoreAspectRatio,
+                                Qt::SmoothTransformation);
+  }
+  const QImage &source =
+      prepared.framed.isNull() ? capture : prepared.framed;
+  const QSize logicalFramed =
+      prepared.framedSize.isValid() ? prepared.framedSize : source.size();
+  const Layout layout =
+      computeLayout(logicalFramed, o, maxEdge, maxPixels, false);
+  QImage result(layout.canvasSize, QImage::Format_ARGB32_Premultiplied);
+  if (result.isNull())
+    return {};
+  result.fill(Qt::transparent);
+  QPainter p(&result);
+  p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+  const QColor hue =
+      o.style == 4
+          ? (prepared.hasAdaptiveHue ? prepared.adaptiveHue : hueColor(source))
+          : QColor();
+  const DesktopBackdrop *desktopOverride =
+      prepared.desktop ? &(*prepared.desktop) : nullptr;
+  paintBackdrop(p, result.rect(), o, hue, desktopOverride);
+  paintShadow(p, layout, o, sharedShadow);
   QPainterPath clip;
-  clip.addRoundedRect(card, radius, radius);
+  clip.addRoundedRect(layout.cardRect, layout.cornerRadius,
+                      layout.cornerRadius);
   p.save();
   p.setClipPath(clip);
-  p.drawImage(card, source);
+  p.drawImage(layout.cardRect, source);
   p.restore();
-  p.setBrush(Qt::NoBrush);
-  p.setPen(
-      QPen(o.style == 5 ? QColor(35, 45, 40, 80) : QColor(255, 255, 255, 80),
-           std::max(0.7, scale)));
-  p.drawRoundedRect(card, radius, radius);
+  paintForeground(p, layout, o);
   return result;
 }
 

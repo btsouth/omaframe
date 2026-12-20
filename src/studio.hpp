@@ -253,6 +253,7 @@ public:
   void setStyle(int);
   void setPadding(double);
   void setAspect(int);
+  void refreshDesktopBackdrop();
   Q_INVOKABLE void open(const QUrl &url);
   Q_INVOKABLE void loadDemo(int variant = 0);
   /** Returns the studio to its start screen. Drafts are kept. */

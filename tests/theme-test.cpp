@@ -180,6 +180,20 @@ private slots:
     QVERIFY(omarchy.dark());
     QCOMPARE(omarchy.radius(), 0);
     QCOMPARE(omarchy.fontFamily(), QString("monospace"));
+    QVERIFY(omarchy.wallpaperPath().isEmpty());
+  }
+
+  void tracksCurrentBackgroundSymlink() {
+    QTemporaryDir state, config;
+    QVERIFY(QDir().mkpath(state.path() + "/current/theme/backgrounds"));
+    const QString wallA = state.path() + "/current/theme/backgrounds/a.png";
+    QFile fileA(wallA);
+    QVERIFY(fileA.open(QIODevice::WriteOnly));
+    fileA.write("x");
+    fileA.close();
+    QVERIFY(QFile::link(wallA, state.path() + "/current/background"));
+    OmarchyTheme omarchy(nullptr, state.path(), config.path(), false);
+    QCOMPARE(omarchy.wallpaperPath(), QFileInfo(wallA).canonicalFilePath());
   }
 };
 
