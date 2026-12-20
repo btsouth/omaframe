@@ -81,6 +81,9 @@ QSize fitBudget(QSize size, qint64 maxPixels, int maxEdge);
 class Studio final : public QObject {
   Q_OBJECT
   Q_PROPERTY(bool recordingSelection READ recordingSelection NOTIFY changed)
+  /** True when this process was launched as an independent screenshot capture
+   *  while another Omaframe window stays open editing a video or image. */
+  Q_PROPERTY(bool detachedCapture READ detachedCapture NOTIFY changed)
   Q_PROPERTY(int revision READ revision NOTIFY changed)
   Q_PROPERTY(bool hasImage READ hasImage NOTIFY changed)
   /** True when the image is much taller than it is wide: the editor shows it
@@ -158,6 +161,13 @@ public:
   void ensureStartupMetadata();
   int revision() const { return m_revision; }
   bool hasImage() const { return !m_original.isNull(); }
+  bool detachedCapture() const { return m_detachedCapture; }
+  void setDetachedCapture(bool detached) {
+    if (m_detachedCapture == detached)
+      return;
+    m_detachedCapture = detached;
+    emit changed();
+  }
   bool tallImage() const;
   bool scrollSelection() const { return m_scrollSelection; }
   bool captureBarHidden() const { return m_captureBarHidden; }
@@ -464,7 +474,7 @@ private:
   void showChooserIfDirectFailed();
   CaptureRequest::ChooserOverride m_chooserOverride =
       CaptureRequest::ChooserOverride::Default;
-  bool m_direct = false, m_borrowedStyle = false;
+  bool m_direct = false, m_borrowedStyle = false, m_detachedCapture = false;
   /** False when the current draft could not be saved first. */
   bool loadImage(QImage image, QString name, bool demo);
   void scheduleRender();

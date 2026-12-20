@@ -592,8 +592,10 @@ QSize outputSize(QSize source, const Options &o, QMargins room) {
                       (o.style == 5 ? 0.6 : 1.0);
   // Base the frame on the shorter edge so wide windows do not gain a huge
   // top and bottom matte. Outline deliberately uses a slimmer treatment.
+  // Keep the upper bound generous enough for the full 22% padding slider up
+  // through 4K (2160 * 0.22 = 475 px; Outline 0.6x = 285 px).
   const int pad = std::clamp(qRound(std::min(source.width(), source.height()) * rate),
-                             o.style == 5 ? 8 : 16, o.style == 5 ? 56 : 96);
+                             o.style == 5 ? 8 : 16, o.style == 5 ? 320 : 520);
   int w = source.width() + pad * 2, h = source.height() + pad * 2;
   double aspect = o.aspect == 1   ? 1.
                   : o.aspect == 2 ? 16. / 9.

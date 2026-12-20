@@ -173,7 +173,10 @@ int main(int argc, char **argv) {
                                                    QCryptographicHash::Sha256)
                               .toHex()
                               .left(12));
+  const QString detachSocketName = socketName + ".detach";
+  bool detachedCapture = false;
   QLockFile lock(socketName + ".lock");
+  std::unique_ptr<QLockFile> detachLock;
   if (!lock.tryLock(0)) {
     QLocalSocket client;
     client.connectToServer(socketName);
@@ -190,18 +193,63 @@ int main(int argc, char **argv) {
     client.waitForBytesWritten(1000);
     if (client.bytesAvailable() == 0 && !client.waitForReadyRead(4000))
       return 1;
-    return client.readAll().trimmed() == "ok" ? 0 : 1;
+    const QByteArray reply = client.readAll().trimmed();
+    if (reply != "detach")
+      return reply == "ok" ? 0 : 1;
+    // The primary Omaframe window is actively editing a video or image. Run
+    // this screenshot in an independent short-lived instance so the open
+    // editor stays untouched and visible (allowing screenshots of Omaframe).
+    detachLock = std::make_unique<QLockFile>(socketName + ".detach.lock");
+    if (!detachLock->tryLock(0)) {
+      // Another detached capture already owns the screen (selecting, scrolling,
+      // or counting down). Forward the request so a repeated shortcut cancels
+      // an active countdown, and report busy otherwise.
+      QLocalSocket detachClient;
+      detachClient.connectToServer(detachSocketName);
+      if (detachClient.waitForConnected(1000)) {
+        detachClient.write(
+            QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        detachClient.waitForBytesWritten(1000);
+        if (detachClient.bytesAvailable() > 0 ||
+            detachClient.waitForReadyRead(2000)) {
+          if (detachClient.readAll().trimmed() == "ok")
+            return 0;
+        }
+      }
+      fprintf(stderr,
+              "Omaframe is already capturing. Finish or cancel the current "
+              "screenshot first.\n");
+      return 1;
+    }
+    detachedCapture = true;
   }
   if (recordingControl)
     return 1;
-  QLocalServer::removeServer(socketName);
   QLocalServer server;
-  server.setSocketOptions(QLocalServer::UserAccessOption);
-  if (!server.listen(socketName))
-    return 1;
+  if (!detachedCapture) {
+    QLocalServer::removeServer(socketName);
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server.listen(socketName))
+      return 1;
+  }
+  QLocalServer detachServer;
+  if (detachedCapture) {
+    QLocalServer::removeServer(detachSocketName);
+    detachServer.setSocketOptions(QLocalServer::UserAccessOption);
+    detachServer.listen(detachSocketName);
+  }
+  auto releaseDetach = [&] {
+    if (detachServer.isListening()) {
+      detachServer.close();
+      QLocalServer::removeServer(detachSocketName);
+    }
+    if (detachLock)
+      detachLock->unlock();
+  };
   auto *store = new ImageStore;
   // The studio opens on its own start screen. The sample image is optional.
   Studio studio(store, false, captureStartup);
+  studio.setDetachedCapture(detachedCapture);
   QObject::connect(&app, &QCoreApplication::aboutToQuit, &studio,
                    &Studio::saveDraftNow);
   // The engine owns both stores once they are added.
@@ -320,6 +368,8 @@ int main(int argc, char **argv) {
   bool quickRecordingReview = false, reviewReturnsToStudio = false;
   bool delayedEditorOrigin = false;
   QObject::connect(&video, &Video::opening, &app,
+                   [&] { quickRecordingReview = false; });
+  QObject::connect(&studio, &Studio::sourceChanged, &app,
                    [&] { quickRecordingReview = false; });
   auto ensureWindow = [&]() -> bool {
     studio.ensureStartupMetadata();
@@ -731,6 +781,7 @@ int main(int argc, char **argv) {
   QObject::connect(&studio, &Studio::scrollEnded, &app, [&] {
     if (scrollControl)
       scrollControl->hide();
+    releaseDetach();
   });
   auto openReview = [&](const QUrl &path, bool returnsToStudio, bool forAi) {
     hideAll();
@@ -854,6 +905,7 @@ int main(int argc, char **argv) {
                         });
       });
   QObject::connect(&studio, &Studio::delayCancelled, &app, [&] {
+    releaseDetach();
     delayedEditorOrigin = false;
     if (captureCountdown) {
       captureCountdown->hide();
@@ -889,7 +941,11 @@ int main(int argc, char **argv) {
     showStudioWindow();
   });
   QObject::connect(&studio, &Studio::hideStudio, &app, hideCaptureSurfaces);
-  QObject::connect(&studio, &Studio::selectionDone, &app, clearSelections);
+  QObject::connect(&studio, &Studio::selectionDone, &app, [&] {
+    clearSelections();
+    if (!studio.scrollSelection() && !studio.delayedCapture())
+      releaseDetach();
+  });
   QObject::connect(&studio, &Studio::chooserRequested, &app, showChooser);
   QObject::connect(&studio, &Studio::captureFailed, &app, showChooser);
   QObject::connect(&studio, &Studio::showStudio, &app, showStudioWindow);
@@ -988,6 +1044,7 @@ int main(int argc, char **argv) {
     process->start("notify-send", args);
   };
   QObject::connect(&studio, &Studio::dismissRequested, &app, [&] {
+    releaseDetach();
     delayedEditorOrigin = false;
     // Read it before returning to the studio clears the quick state.
     const Studio::Notice notice = studio.finishNotice();
@@ -1021,15 +1078,7 @@ int main(int argc, char **argv) {
   });
   QObject::connect(
       &studio, &Studio::selectionReady, &app, [&](const QStringList &names) {
-        if (delayedEditorOrigin) {
-          delayedEditorOrigin = false;
-          quickRecordingReview = false;
-          if (window) {
-            window->setProperty("videoMode", false);
-            window->setProperty("recordingReview", false);
-            window->setProperty("aiRecordingReview", false);
-          }
-        }
+        delayedEditorOrigin = false;
         mark("capture pixels ready");
         if (!selectionComponent)
           selectionComponent = std::make_unique<QQmlComponent>(
@@ -1100,19 +1149,26 @@ int main(int argc, char **argv) {
                      if (window && !(cmd == "capture" && seconds > 0)) {
                        if (cmd != "open" && cmd != "clipboard")
                          window->setProperty("historyMode", false);
-                       // Keep the current editor alive while an open or
-                       // clipboard read is checked. A failed load must retain
-                       // its edit state.
-                       if (cmd != "open" && cmd != "clipboard" &&
-                           cmd != "review" && cmd != "video-draft")
+                       // Keep the current editor alive while an open,
+                       // clipboard read, or in-app capture is still running.
+                       // Cancelling a capture returns to the open video.
+                       const bool keepVideoUntilSuccess =
+                           cmd == "open" || cmd == "clipboard" ||
+                           cmd == "review" || cmd == "video-draft" ||
+                           cmd == "capture" || cmd == "screen" ||
+                           cmd == "repeat" || cmd == "scroll" ||
+                           cmd == "record";
+                       if (!keepVideoUntilSuccess) {
                          window->setProperty("videoMode", false);
-                       if (cmd != "open" && cmd != "clipboard") {
                          window->setProperty("recordingReview", false);
                          window->setProperty("aiRecordingReview", false);
                        }
                      }
                      if (!(cmd == "capture" && seconds > 0) &&
-                         cmd != "open" && cmd != "clipboard")
+                         cmd != "open" && cmd != "clipboard" &&
+                         cmd != "capture" && cmd != "screen" &&
+                         cmd != "repeat" && cmd != "scroll" &&
+                         cmd != "record")
                        quickRecordingReview = false;
                      if (cmd == "quit" &&
                          (pins.count() || pendingNotices || quickCard.active())) {
@@ -1175,6 +1231,40 @@ int main(int argc, char **argv) {
                        showStudioWindow();
                      }
                    });
+  QObject::connect(&detachServer, &QLocalServer::newConnection, &app, [&] {
+    while (auto *client = detachServer.nextPendingConnection()) {
+      QObject::connect(client, &QLocalSocket::disconnected, client,
+                       &QObject::deleteLater);
+      QObject::connect(client, &QLocalSocket::readyRead, &app, [&, client] {
+        if (client->bytesAvailable() > 16384) {
+          client->abort();
+          return;
+        }
+        if (!client->canReadLine())
+          return;
+        const auto request =
+            QJsonDocument::fromJson(client->readLine()).object();
+        QString cmd;
+        int seconds;
+        CaptureRequest::ChooserOverride override;
+        if (!CaptureRequest::decode(request, cmd, seconds, override)) {
+          client->write("invalid\n");
+          client->disconnectFromServer();
+          return;
+        }
+        const auto handling =
+            CaptureRequest::handle(cmd, studio.delayedCapture(), true);
+        if (handling == CaptureRequest::Handling::Cancel) {
+          client->write("ok\n");
+          client->disconnectFromServer();
+          studio.cancelDelayedCapture();
+          return;
+        }
+        client->write("busy\n");
+        client->disconnectFromServer();
+      });
+    }
+  });
   QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
     while (auto *client = server.nextPendingConnection()) {
       QObject::connect(client, &QLocalSocket::disconnected, client,
@@ -1219,6 +1309,16 @@ int main(int argc, char **argv) {
                     recorder.stop();
                 }))
           return;
+        const bool editorOpen =
+            window && window->isVisible() &&
+            (window->property("videoMode").toBool() || studio.hasImage());
+        if (CaptureRequest::shouldDetachScreenshot(
+                cmd, editorOpen, recorder.active(), studio.quickMode(),
+                studio.delayedCapture())) {
+          client->write("detach\n");
+          client->disconnectFromServer();
+          return;
+        }
         const auto handling = CaptureRequest::handle(
             cmd, studio.delayedCapture(), studio.busy() || video.busy());
         if (handling != CaptureRequest::Handling::Proceed) {
