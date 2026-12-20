@@ -20,7 +20,8 @@ bool CaptureRequest::cliDelay(const QCommandLineParser &parser, int &seconds,
   for (const auto *mode :
        {"studio", "history", "clipboard", "screen", "repeat", "scroll",
         "record", "stop-recording", "pause-recording", "resume-recording",
-        "toggle-recording-pause"})
+        "toggle-recording-pause", "toggle-recording-mic",
+        "toggle-recording-sound"})
     if (parser.isSet(mode)) {
       error = "--delay is available with default capture or --capture only.";
       return false;
@@ -65,7 +66,8 @@ bool CaptureRequest::cliOverride(const QCommandLineParser &parser,
   }
   for (const auto *mode :
        {"studio", "history", "clipboard", "scroll", "record", "stop-recording",
-        "pause-recording", "resume-recording", "toggle-recording-pause"})
+        "pause-recording", "resume-recording", "toggle-recording-pause",
+        "toggle-recording-mic", "toggle-recording-sound"})
     if (parser.isSet(mode)) {
       error = flag + " is available with default capture, --capture, "
                      "--screen or --repeat only.";
@@ -83,7 +85,8 @@ bool CaptureRequest::decode(const QJsonObject &request, QString &command,
   command = request.value("command").toString();
   if (!QStringList{"capture", "screen", "repeat", "scroll", "record", "studio", "history",
                    "clipboard", "open", "stop-recording", "pause-recording",
-                   "resume-recording", "toggle-recording-pause"}
+                   "resume-recording", "toggle-recording-pause",
+                   "toggle-recording-mic", "toggle-recording-sound"}
            .contains(command))
     return false;
   override = ChooserOverride::Default;
@@ -124,13 +127,19 @@ bool CaptureRequest::shouldDetachScreenshot(const QString &command,
          command == "scroll";
 }
 
-bool CaptureRequest::dispatchControl(const QString &command,
-                                     bool recordingActive,
-                                     std::function<void(const QString &)> pause,
-                                     std::function<void()> stop) {
+bool CaptureRequest::dispatchControl(
+    const QString &command, bool recordingActive,
+    std::function<void(const QString &)> pause, std::function<void()> stop,
+    std::function<void(const QString &)> mute) {
   if (command == "pause-recording" || command == "resume-recording" ||
       command == "toggle-recording-pause") {
     pause(command);
+    return true;
+  }
+  if (command == "toggle-recording-mic" ||
+      command == "toggle-recording-sound") {
+    if (mute)
+      mute(command);
     return true;
   }
   if (command == "stop-recording" || (command == "record" && recordingActive)) {

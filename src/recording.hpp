@@ -2,6 +2,7 @@
 #include "webcam.hpp"
 #include "audio-levels.hpp"
 #include "pointer-telemetry.hpp"
+#include "recording-mute.hpp"
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QLocalSocket>
@@ -90,6 +91,10 @@ class Recorder final : public QObject {
   Q_PROPERTY(bool separateAudioTracks READ separateAudioTracks WRITE setSeparateAudioTracks NOTIFY changed)
   Q_PROPERTY(bool recordPointerTelemetry READ recordPointerTelemetry WRITE setRecordPointerTelemetry NOTIFY changed)
   Q_PROPERTY(bool recordForAi READ recordForAi WRITE setRecordForAi NOTIFY changed)
+  Q_PROPERTY(bool liveMicAvailable READ liveMicAvailable NOTIFY changed)
+  Q_PROPERTY(bool liveSoundAvailable READ liveSoundAvailable NOTIFY changed)
+  Q_PROPERTY(bool liveMicMuted READ liveMicMuted NOTIFY changed)
+  Q_PROPERTY(bool liveSoundMuted READ liveSoundMuted NOTIFY changed)
   Q_PROPERTY(int countdown READ countdown WRITE setCountdown NOTIFY changed)
   Q_PROPERTY(QString targetLabel READ targetLabel NOTIFY changed)
   Q_PROPERTY(bool hasTarget READ hasTarget NOTIFY changed)
@@ -127,6 +132,21 @@ public:
   bool recordPointerTelemetry() const { return m_recordPointerTelemetry; }
   bool recordForAi() const { return m_recordForAi; }
   bool takeRecordForAi();
+  bool liveMicAvailable() const {
+    return (m_state == "recording" || m_state == "paused") &&
+           !m_audioSession.mic.isEmpty();
+  }
+  bool liveSoundAvailable() const {
+    return (m_state == "recording" || m_state == "paused") &&
+           !m_audioSession.sound.isEmpty();
+  }
+  bool liveMicMuted() const { return m_liveMicMuted; }
+  bool liveSoundMuted() const { return m_liveSoundMuted; }
+  Q_INVOKABLE bool setLiveMicMuted(bool muted);
+  Q_INVOKABLE bool setLiveSoundMuted(bool muted);
+  Q_INVOKABLE bool toggleLiveMicMuted();
+  Q_INVOKABLE bool toggleLiveSoundMuted();
+  void setMuteBackend(std::unique_ptr<RecordingMuteBackend> backend);
   int countdown() const { return m_countdown; }
   void setMicrophone(int);
   void setDesktopAudio(bool);
@@ -207,8 +227,12 @@ private:
                    bool uncertain = false);
   void freezeClock();
   void completeWhenCameraReady();
+  void resetLiveMute();
   Webcam m_webcam;
   PointerTelemetry::Session m_pointer;
+  std::unique_ptr<RecordingMuteBackend> m_audioMute;
+  quint64 m_muteGeneration = 0;
+  bool m_liveMicMuted = false, m_liveSoundMuted = false;
   AudioSnapshot m_audioSession;
   QString m_sinkLabel;
   bool m_screenReady = false, m_incompleteReady = false;

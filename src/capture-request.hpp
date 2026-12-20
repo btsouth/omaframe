@@ -28,5 +28,6 @@ bool shouldDetachScreenshot(const QString &command, bool editorOpen,
 // The pause handler owns its asynchronous IPC reply.
 bool dispatchControl(const QString &command, bool recordingActive,
                      std::function<void(const QString &)> pause,
-                     std::function<void()> stop);
+                     std::function<void()> stop,
+                     std::function<void(const QString &)> mute = {});
 } // namespace CaptureRequest

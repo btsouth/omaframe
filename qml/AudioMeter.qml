@@ -7,18 +7,33 @@ Item {
     property string label: "Microphone"
     property bool detailed: false
     property bool railOnly: false
-    readonly property string status: channel.clip ? "Clip risk"
+    property bool muted: false
+    property bool toggleable: false
+    signal toggled()
+    readonly property string status: muted ? "Muted"
+        : channel.clip ? "Clip risk"
         : channel.state === "Quiet" ? "Quiet"
         : channel.state === "Level" ? Math.round(channel.db) + " dB"
         : channel.state
     implicitWidth: railOnly ? 32 : 210
     implicitHeight: railOnly ? 4 : detailed ? (channel.state === "Off" ? 36 : 64) : 20
-    readonly property bool clipRisk: channel.clip
+    readonly property bool clipRisk: !muted && channel.clip
     onClipRiskChanged: if (clipRisk) Accessible.announce(label + " clip risk", Accessible.Polite)
     Accessible.ignored: railOnly
-    Accessible.role: Accessible.ProgressBar
-    Accessible.name: label + " level" + (channel.device ? ", " + channel.device : "")
-    Accessible.description: status + (channel.clip ? ", " + Math.round(channel.db) + " dBFS" : "") + (channel.state === "Quiet" && label === "Computer sound" ? ". No sound on this output" : "")
+    Accessible.role: toggleable ? Accessible.Button : Accessible.ProgressBar
+    Accessible.name: toggleable
+        ? (muted ? "Unmute " : "Mute ") + label.toLowerCase() + " in recording"
+        : label + " level" + (channel.device ? ", " + channel.device : "")
+    Accessible.description: status + (!muted && channel.clip ? ", " + Math.round(channel.db) + " dBFS" : "") + (!muted && channel.state === "Quiet" && label === "Computer sound" ? ". No sound on this output" : "")
+    Accessible.onPressAction: if (toggleable) meter.toggled()
+    Rectangle {
+        visible: meter.toggleable && !meter.railOnly && !meter.detailed
+        anchors.fill: parent
+        anchors.leftMargin: -4
+        anchors.rightMargin: -4
+        radius: theme.radius
+        color: toggleArea.pressed ? theme.pressedFill : toggleArea.containsMouse ? theme.hoverFill : "transparent"
+    }
     ColumnLayout {
         anchors.fill: parent
         spacing: 3
@@ -34,11 +49,19 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 5
+            Glyph {
+                visible: meter.toggleable && !meter.railOnly && !meter.detailed
+                name: meter.muted ? "mute" : (meter.label === "Microphone" ? "mic" : "volume")
+                ink: meter.muted ? theme.urgent : theme.accent
+                Layout.preferredWidth: 12
+                Layout.preferredHeight: 12
+            }
             Text {
                 visible: !meter.railOnly && !meter.detailed
                 text: meter.label === "Microphone" ? "Mic" : "Sound"
-                color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 11
-                Layout.preferredWidth: 36
+                color: meter.muted ? theme.urgent : theme.muted
+                font.family: theme.fontFamily; font.pixelSize: 11
+                Layout.preferredWidth: meter.toggleable ? 34 : 36
             }
             Rectangle {
                 Layout.fillWidth: true
@@ -46,28 +69,29 @@ Item {
                 height: meter.railOnly ? 4 : 8
                 radius: theme.radius > 0 ? 3 : 0
                 color: theme.well
+                opacity: meter.muted ? 0.45 : 1
                 border.width: 1; border.color: theme.controlBorder
                 Rectangle {
                     x: 1; y: 1; height: meter.railOnly ? 2 : 6
                     width: Math.max(0, (parent.width - 2) * (meter.channel.db + 60) / 60)
                     radius: parent.radius
                     color: meter.channel.clip ? theme.urgent : theme.accent
-                    visible: meter.channel.state === "Level"
+                    visible: !meter.muted && meter.channel.state === "Level"
                 }
                 Rectangle {
                     x: Math.min(parent.width - 2, Math.max(1, (parent.width - 2) * (meter.channel.held + 60) / 60))
                     y: 1; width: 1; height: meter.railOnly ? 2 : 6
                     color: meter.channel.clip ? theme.urgent : theme.text
-                    visible: (meter.channel.state === "Level" || meter.channel.state === "Quiet") && meter.channel.held > -60
+                    visible: !meter.muted && (meter.channel.state === "Level" || meter.channel.state === "Quiet") && meter.channel.held > -60
                 }
             }
             Text {
                 text: meter.status
-                Layout.preferredWidth: 82
+                Layout.preferredWidth: meter.toggleable ? 68 : 82
                 visible: !meter.railOnly
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                color: meter.channel.clip ? theme.urgent : theme.muted
+                color: meter.muted || meter.channel.clip ? theme.urgent : theme.muted
                 font.family: theme.fontFamily; font.pixelSize: 11
             }
         }
@@ -85,5 +109,13 @@ Item {
                 }
             }
         }
+    }
+    MouseArea {
+        id: toggleArea
+        anchors.fill: parent
+        enabled: meter.toggleable && !meter.railOnly && !meter.detailed
+        hoverEnabled: enabled
+        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: meter.toggled()
     }
 }

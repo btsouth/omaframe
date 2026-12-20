@@ -810,6 +810,59 @@ while True:
    QVERIFY(!noMic.micAudio());
    QSettings().remove("record/micSource");
  }
+ void liveAudioMuteControlsOnlyActiveChannelsAndRevertsOnFailure() {
+   struct FakeMute final : RecordingMuteBackend {
+     qint64 openedPid = 0;
+     QString openedMic, openedSound;
+     quint64 openedGen = 0;
+     int closedCount = 0;
+     QList<QPair<int, bool>> toggles;
+     void open(qint64 pid, const QString &mic, const QString &sound,
+               quint64 gen) override {
+       openedPid = pid;
+       openedMic = mic;
+       openedSound = sound;
+       openedGen = gen;
+     }
+     void setMuted(int ch, bool muted, quint64) override {
+       toggles.append({ch, muted});
+     }
+     void close() override { ++closedCount; }
+   };
+   Recorder r;
+   auto *fake = new FakeMute;
+   r.setMuteBackend(std::unique_ptr<RecordingMuteBackend>(fake));
+   r.prepare();QTRY_COMPARE(r.state(),QString("setup"));
+   r.selectDisplay(0);r.setCountdown(0);
+   r.setDesktopAudio(false);r.setMicAudio(true);
+   QVERIFY(!r.liveMicAvailable());
+   QVERIFY(!r.toggleLiveMicMuted());
+   r.start();
+   QTRY_COMPARE_WITH_TIMEOUT(r.state(),QString("recording"),5000);
+   QVERIFY(fake->openedPid > 0);
+   QCOMPARE(fake->openedMic, QString("clean_desktop_microphone"));
+   QVERIFY(fake->openedSound.isEmpty());
+   QVERIFY(r.liveMicAvailable());
+   QVERIFY(!r.liveSoundAvailable());
+   QVERIFY(!r.liveMicMuted());
+   QVERIFY(!r.toggleLiveSoundMuted());
+   QVERIFY(r.toggleLiveMicMuted());
+   QVERIFY(r.liveMicMuted());
+   QCOMPARE(fake->toggles.size(), 1);
+   QCOMPARE(fake->toggles.last(), qMakePair(0, true));
+   // Backend failure reverts the mute toggle honestly and reports a note.
+   emit fake->failed(0, fake->openedGen, true);
+   QVERIFY(!r.liveMicMuted());
+   QVERIFY(r.status().contains("Could not mute microphone"));
+   // Successful retry clears the previous error note.
+   QVERIFY(r.setLiveMicMuted(true));
+   QVERIFY(r.liveMicMuted());
+   QCOMPARE(r.status(), QString("Recording"));
+   r.stop();QTRY_COMPARE_WITH_TIMEOUT(r.state(),QString("saved"),5000);
+   QVERIFY(!r.liveMicMuted());
+   QVERIFY(!r.liveMicAvailable());
+   QVERIFY(fake->closedCount >= 2);
+ }
  void cleanupTestCase() {qputenv("PATH",oldPath);}
 };
 QTEST_GUILESS_MAIN(RecordingTest)

@@ -54,8 +54,14 @@ QtObject {
  property string elapsed: "00:42"
  property string stopKey: "Alt+Print"
  property string pauseKey: "Alt+Shift+Print"
+ property bool liveMicAvailable: true
+ property bool liveSoundAvailable: true
+ property bool liveMicMuted: false
+ property bool liveSoundMuted: false
  function stop() {}
  function togglePause() {}
+ function toggleLiveMicMuted() { liveMicMuted = !liveMicMuted }
+ function toggleLiveSoundMuted() { liveSoundMuted = !liveSoundMuted }
 })", QUrl());
       mock.reset(mockComponent.create());
       if (!mock) return false;
@@ -153,6 +159,19 @@ private slots:
     QVERIFY(rows->y() + rows->height() <= plate->height());
     QCOMPARE(rows->childItems().size(), 2);
     for (auto *row : rows->childItems()) QCOMPARE(row->width(), 216.0);
+    auto *micRow = scene.window->findChild<QQuickItem *>("liveMicMeter");
+    auto *soundRow = scene.window->findChild<QQuickItem *>("liveSoundMeter");
+    QVERIFY(micRow); QVERIFY(soundRow);
+    QCOMPARE(micRow->property("toggleable").toBool(), true);
+    QCOMPARE(micRow->property("muted").toBool(), false);
+    QMetaObject::invokeMethod(micRow, "toggled");
+    QCOMPARE(scene.mock->property("liveMicMuted").toBool(), true);
+    QCOMPARE(micRow->property("status").toString(), QString("Muted"));
+    QMetaObject::invokeMethod(soundRow, "toggled");
+    QCOMPARE(scene.mock->property("liveSoundMuted").toBool(), true);
+    QCOMPARE(soundRow->property("status").toString(), QString("Muted"));
+    scene.mock->setProperty("liveMicMuted", false);
+    scene.mock->setProperty("liveSoundMuted", false);
     scene.mock->setProperty("pausePending", true);
     QVERIFY(!rows->isVisible()); QVERIFY(!plate->isVisible()); QCOMPARE(hint->property("text").toString(), QString("Waiting for recorder…"));
     scene.mock->setProperty("status", "Could not pause.");
