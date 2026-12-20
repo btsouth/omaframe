@@ -275,10 +275,24 @@ QRectF annotationBounds(const Edit &edit, const QImage &source) {
     const QPointF delta = endPt - anchor;
     const QPointF mid = (anchor + endPt) * 0.5;
     const QPointF ctrl = mid + QPointF(-delta.y(), delta.x()) * edit.curve;
-    const double minX = std::min({anchor.x(), endPt.x(), ctrl.x()});
-    const double maxX = std::max({anchor.x(), endPt.x(), ctrl.x()});
-    const double minY = std::min({anchor.y(), endPt.y(), ctrl.y()});
-    const double maxY = std::max({anchor.y(), endPt.y(), ctrl.y()});
+    // Exact quadratic Bezier bounding box (never the inflated control point).
+    auto bezierRange = [](double p0, double p1, double p2) {
+      double lo = std::min(p0, p2);
+      double hi = std::max(p0, p2);
+      const double denom = p0 - 2.0 * p1 + p2;
+      if (std::abs(denom) > 1e-9) {
+        const double t = (p0 - p1) / denom;
+        if (t > 0.0 && t < 1.0) {
+          const double inv = 1.0 - t;
+          const double v = inv * inv * p0 + 2.0 * inv * t * p1 + t * t * p2;
+          lo = std::min(lo, v);
+          hi = std::max(hi, v);
+        }
+      }
+      return std::pair(lo, hi);
+    };
+    const auto [minX, maxX] = bezierRange(anchor.x(), ctrl.x(), endPt.x());
+    const auto [minY, maxY] = bezierRange(anchor.y(), ctrl.y(), endPt.y());
     pixels = QRectF(QPointF(minX, minY), QPointF(maxX, maxY)).normalized();
   } else {
     pixels = QRectF(anchor,
@@ -331,9 +345,11 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
     QPainterPath veil;
     veil.addRect(QRectF(QPointF(0, 0), QSizeF(img.size())));
     QPainterPath holes;
-    double dimAlpha = 0.58;
+    double dimAlpha = 0.0;
     for (const Edit *spot : spotlights) {
-      dimAlpha = std::clamp(spot->opacity >= 0 ? spot->opacity : 0.58, 0.0, 1.0);
+      dimAlpha = std::max(
+          dimAlpha,
+          std::clamp(spot->opacity >= 0 ? spot->opacity : 0.58, 0.0, 1.0));
       const QRectF area =
           QRectF(QPointF(spot->from.x() * img.width(), spot->from.y() * img.height()),
                  QPointF(spot->to.x() * img.width(), spot->to.y() * img.height()))
@@ -467,10 +483,13 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
                     edit.points[i].y() * img.height());
       stroke(path);
     } else if (edit.type == "arrow") {
-      const double head = unit * 5 * markSize;
+      const QPointF delta = b - a;
+      const double chord = std::hypot(delta.x(), delta.y());
+      const double maxHead =
+          edit.doubleHead ? std::max(2.0, chord * 0.42) : std::max(2.0, chord * 0.85);
+      const double head = std::min(unit * 5 * markSize, maxHead);
       const bool filled = edit.arrowHead == "filled";
       const bool curved = std::abs(edit.curve) > 0.005;
-      const QPointF delta = b - a;
       const QPointF ctrl =
           (a + b) * 0.5 + QPointF(-delta.y(), delta.x()) * edit.curve;
       const double endAngle =

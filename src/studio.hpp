@@ -31,6 +31,7 @@ public:
   QImage requestImage(const QString &id, QSize *size,
                       const QSize &requested) override;
   void put(const QString &name, const QImage &image);
+  void removeExcept(const QString &prefix, const QSet<QString> &keep);
 
 private:
   QMutex mutex;

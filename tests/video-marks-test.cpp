@@ -1033,6 +1033,89 @@ private slots:
         probe.readAllStandardOutput().trimmed().split('\n');
     QCOMPARE(audioLines.size(), 1);
   }
+  void ninetyFiveZoomRegionsExportWithBalancedTreeAndCroppedZoomIsIgnored() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString clip = temp.filePath("zoom95.mp4");
+    QProcess make;
+    make.start("ffmpeg",
+               {"-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "color=c=0x224466:s=320x240:r=15:d=2.0", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", clip});
+    QVERIFY(make.waitForFinished(15000));
+    QCOMPARE(make.exitCode(), 0);
+
+    Video video;
+    video.setOutputDirectory(QUrl::fromLocalFile(temp.filePath("out95")));
+    video.open(QUrl::fromLocalFile(clip));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 10000);
+
+    // Zero-area zoom and spotlight drags are rejected.
+    video.marks()->edit("zoom", 0.2, 0.2, 0.5, 0.2);
+    video.marks()->edit("spotlight", 0.2, 0.2, 0.2, 0.6);
+    QCOMPARE(video.marks()->edits().size(), 0);
+
+    // Cropping away an existing zoom region must not collapse into a phantom 4x edge zoom.
+    video.marks()->edit("zoom", 0.05, 0.05, 0.25, 0.25);
+    video.marks()->edit("crop", 0.5, 0.5, 1.0, 1.0);
+    QCOMPARE(video.zoomViewportAt(0.5), QRectF(0, 0, 1, 1));
+    video.marks()->resetEdits();
+
+    // 95 zoom regions exceed FFmpeg's linear if() nesting depth (90), so the
+    // balanced expression tree is required for export to succeed.
+    QVector<Frame::Edit> zooms;
+    zooms.reserve(95);
+    for (int i = 0; i < 95; ++i) {
+      Frame::Edit z{"zoom", {0.2, 0.2}, {0.6, 0.6}};
+      z.start = i * 0.02;
+      z.end = z.start + 0.12;
+      zooms.append(z);
+    }
+    video.marks()->addZoomRegions(zooms);
+    QCOMPARE(video.marks()->edits().size(), 95);
+    video.exportClip(0, 1.0, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 30000);
+    QVERIFY2(!video.savedPath().isEmpty(), qPrintable(video.status()));
+  }
+  void malformedDraftMissingEditsArrayIsRejected() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString clip = temp.filePath("draft-bad.mp4");
+    QProcess make;
+    make.start("ffmpeg",
+               {"-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                "color=c=0x112233:s=320x240:r=15:d=1.0", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", clip});
+    QVERIFY(make.waitForFinished(15000));
+    QCOMPARE(make.exitCode(), 0);
+
+    const QUrl url = QUrl::fromLocalFile(clip);
+    const QString id = QString::fromLatin1(
+        QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256)
+            .toHex());
+    const QString dir = QStandardPaths::writableLocation(
+                            QStandardPaths::AppLocalDataLocation) +
+                        "/video-drafts";
+    QVERIFY(QDir().mkpath(dir));
+    const QFileInfo info(clip);
+    QFile draft(dir + "/" + id + ".json");
+    QVERIFY(draft.open(QIODevice::WriteOnly));
+    draft.write(QJsonDocument(QJsonObject{
+                    {"version", 1},
+                    {"name", "draft-bad.mp4"},
+                    {"source", url.toString()},
+                    {"sourceSize", double(info.size())},
+                    {"sourceModified", double(info.lastModified().toMSecsSinceEpoch())},
+                    {"state", QJsonObject{{"clipStart", 0.0}, {"clipEnd", 1.0}}},
+                    {"edits", "not-an-array"}})
+                    .toJson());
+    draft.close();
+
+    Video video;
+    video.resumeDraft(id);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 10000);
+    QVERIFY2(video.status().contains("damaged"), qPrintable(video.status()));
+  }
 };
 
 QTEST_MAIN(VideoMarksTest)

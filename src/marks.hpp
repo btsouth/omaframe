@@ -94,7 +94,8 @@ public:
   Q_INVOKABLE int selectAt(double x, double y);
   /** The topmost mark at a point, without selecting it: its bounds in view
    *  coordinates, or an empty map. */
-  Q_INVOKABLE QVariantMap hitAt(double x, double y, bool edgesOnly = false) const;
+  Q_INVOKABLE QVariantMap hitAt(double x, double y, bool edgesOnly = false,
+                                bool skipZoom = false) const;
   Q_INVOKABLE void select(int index);
   Q_INVOKABLE void clearSelection();
   /** Hides the selected label from the preview while it is typed on the
@@ -161,7 +162,8 @@ private:
   /** With `edgesOnly`, filled areas (boxes, highlights, redactions, blur)
    *  are hit only near their border, so a drawing tool can still start a
    *  new mark inside them. */
-  int hitIndex(double x, double y, bool edgesOnly = false) const;
+  int hitIndex(double x, double y, bool edgesOnly = false,
+               bool skipZoom = false) const;
   std::function<bool()> m_locked;
   QImage m_base;
   QVector<Frame::Edit> m_edits;

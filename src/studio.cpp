@@ -85,6 +85,16 @@ void ImageStore::put(const QString &name, const QImage &image) {
   QMutexLocker lock(&mutex);
   images.insert(name, image);
 }
+void ImageStore::removeExcept(const QString &prefix,
+                              const QSet<QString> &keep) {
+  QMutexLocker lock(&mutex);
+  for (auto it = images.begin(); it != images.end();) {
+    if (it.key().startsWith(prefix) && !keep.contains(it.key()))
+      it = images.erase(it);
+    else
+      ++it;
+  }
+}
 
 namespace {
 /// Bound preview pixels while keeping tall pages readable (about 24 MB of
