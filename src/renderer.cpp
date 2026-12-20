@@ -1100,6 +1100,17 @@ Assets renderAssets(const Layout &layout, const Options &o,
     fp.setRenderHint(QPainter::Antialiasing);
     paintForeground(fp, layout, o);
   }
+
+  if (!assets.backdrop.isNull() && !assets.contentMask.isNull()) {
+    assets.overlay = assets.backdrop.copy();
+    QPainter op(&assets.overlay);
+    op.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    op.drawImage(QPoint(0, 0), assets.contentMask);
+    if (!assets.foreground.isNull()) {
+      op.setCompositionMode(QPainter::CompositionMode_SourceOver);
+      op.drawImage(QPoint(0, 0), assets.foreground);
+    }
+  }
   return assets;
 }
 

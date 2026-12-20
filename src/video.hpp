@@ -70,6 +70,25 @@ class Video : public QObject {
   Q_PROPERTY(QVariantList overlays READ overlays NOTIFY overlaysChanged)
   Q_PROPERTY(QRectF cropBounds READ cropBounds NOTIFY changed)
   Q_PROPERTY(QSize outputSize READ outputSize NOTIFY changed)
+  /** Authoritative check: true when any trim, cut, mute, mark, crop, camera,
+   *  framing or export cap modifies the source recording. */
+  Q_PROPERTY(bool edited READ edited NOTIFY changed)
+  /** Video framing (all 9 Omaframe finishes, Raw by default on open). */
+  Q_PROPERTY(bool frameEnabled READ frameEnabled WRITE setFrameEnabled NOTIFY changed)
+  Q_PROPERTY(int frameStyle READ frameStyle WRITE setFrameStyle NOTIFY changed)
+  Q_PROPERTY(int frameAspect READ frameAspect WRITE setFrameAspect NOTIFY changed)
+  Q_PROPERTY(double framePadding READ framePadding WRITE setFramePadding NOTIFY changed)
+  Q_PROPERTY(QStringList frameStyles READ frameStyles CONSTANT)
+  Q_PROPERTY(bool frameActive READ frameActive NOTIFY changed)
+  Q_PROPERTY(QSize framedCanvasSize READ framedCanvasSize NOTIFY changed)
+  /** Normalized card rectangle inside framedCanvasSize (0..1). */
+  Q_PROPERTY(QRectF framedCardRect READ framedCardRect NOTIFY changed)
+  Q_PROPERTY(int frameRevision READ frameRevision NOTIFY changed)
+  /** Output resolution cap (0 = Original, 1080 = 1080p max edge). */
+  Q_PROPERTY(int maxOutputHeight READ maxOutputHeight WRITE setMaxOutputHeight NOTIFY changed)
+  /** Target MP4 file size cap in MB (0 = best quality CRF 16, 10 or 25). */
+  Q_PROPERTY(int targetSizeMb READ targetSizeMb WRITE setTargetSizeMb NOTIFY changed)
+  Q_PROPERTY(bool hasOmacut READ hasOmacut CONSTANT)
   Q_PROPERTY(QVariantMap editState READ editState NOTIFY changed)
   Q_PROPERTY(QVariantList drafts READ drafts NOTIFY draftsChanged)
   Q_PROPERTY(QString draftSignature READ draftSignature NOTIFY changed)
@@ -107,6 +126,32 @@ public:
   QRect cropPixels() const;
   QRectF cropBounds() const;
   QSize outputSize() const { return cropPixels().size(); }
+  bool edited() const;
+  bool frameEnabled() const { return m_frameEnabled; }
+  void setFrameEnabled(bool enabled);
+  int frameStyle() const { return m_frameStyle; }
+  void setFrameStyle(int style);
+  int frameAspect() const { return m_frameAspect; }
+  void setFrameAspect(int aspect);
+  double framePadding() const { return m_framePadding; }
+  void setFramePadding(double padding);
+  QStringList frameStyles() const { return Frame::styleNames(); }
+  bool frameActive() const { return m_frameEnabled && m_frameStyle != 8; }
+  Frame::Layout computeFrameLayout(int maxEdge = 0) const;
+  QSize framedCanvasSize() const;
+  QRectF framedCardRect() const;
+  int frameRevision() const { return m_frameRevision; }
+  int maxOutputHeight() const { return m_maxOutputHeight; }
+  void setMaxOutputHeight(int height);
+  int targetSizeMb() const { return m_targetSizeMb; }
+  void setTargetSizeMb(int mb);
+  bool hasOmacut() const;
+  /** Extracts the frame at `seconds`, applies active marks & crop, and emits
+   *  frameGrabbed() for opening in the screenshot editor. */
+  Q_INVOKABLE void grabFrame(double seconds);
+  /** Launches Omacut on the exported clip (or source recording). */
+  Q_INVOKABLE bool openInOmacut();
+  void refreshDesktopBackdrop();
   QVariantMap editState() const { return m_editState; }
   QVariantList drafts() const { return m_drafts; }
   QString draftSignature() const { return m_draftSignature; }
@@ -155,13 +200,17 @@ signals:
   void overlaysChanged();
   void opened();
   void draftsChanged();
+  void frameGrabbed(const QImage &image, const QString &name);
 
 private:
   void exportEditedAs(double start, double end, bool mute,
-                      const QVariantList &removedRanges, bool gif);
+                      const QVariantList &removedRanges, bool gif,
+                      double bitrateScale = 1.0);
   bool copyPath(const QString &path);
   void makeThumbnails();
   void renderOverlays();
+  void renderFramePreview();
+  Frame::Options frameOptions() const;
   /** Writes each pointing mark as a PNG for FFmpeg, adding an input to
    *  `inputs` and its place to `overlays` for each. False when one could not
    *  be written. */
@@ -172,8 +221,24 @@ private:
   bool validEditState(const QVariantMap &state) const;
   QTimer m_draftTimer;
   QVariantMap m_editState, m_pendingDraft;
-  QVariantMap m_cameraLayout{
-      {"visible", false}, {"width", 0.24}, {"x", 0.74}, {"y", 0.72}};
+  QVariantMap m_cameraLayout{{"visible", false},
+                             {"width", 0.24},
+                             {"x", 0.74},
+                             {"y", 0.72},
+                             {"shape", "rect"},
+                             {"mirror", false}};
+  bool m_frameEnabled = false;
+  int m_frameStyle = 2;
+  int m_frameAspect = 0;
+  double m_framePadding = 0.06;
+  int m_frameRevision = 0;
+  QColor m_adaptiveHue;
+  Frame::DesktopBackdrop m_desktopBackdrop;
+  int m_maxOutputHeight = 0;
+  int m_targetSizeMb = 0;
+  double m_exportStart = 0, m_exportEnd = 0;
+  QVariantList m_exportRemovedRanges;
+  double m_exportBitrateScale = 1.0;
   QVariantList m_drafts;
   bool m_startupScanned = false;
   QString m_draftId, m_draftSignature, m_savedSignature;

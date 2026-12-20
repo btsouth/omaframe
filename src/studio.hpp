@@ -270,6 +270,8 @@ public:
   Q_INVOKABLE void open(const QUrl &url);
   /** Loads an image currently on the clipboard (wl-paste or Qt clipboard). */
   Q_INVOKABLE bool openClipboard();
+  /** Loads an in-memory image (e.g. a grabbed video frame) into the studio. */
+  bool openImage(const QImage &image, const QString &name);
   Q_INVOKABLE void loadDemo(int variant = 0);
   /** Returns the studio to its start screen. Drafts are kept. */
   Q_INVOKABLE void closeImage();
