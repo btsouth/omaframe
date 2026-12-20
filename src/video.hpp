@@ -100,6 +100,7 @@ class Video : public QObject {
   /** Normalized card rectangle inside framedCanvasSize (0..1). */
   Q_PROPERTY(QRectF framedCardRect READ framedCardRect NOTIFY changed)
   Q_PROPERTY(int frameRevision READ frameRevision NOTIFY changed)
+  Q_PROPERTY(int finishThumbRevision READ finishThumbRevision NOTIFY changed)
   /** Output resolution cap (0 = Original, 1080 = 1080p max edge). */
   Q_PROPERTY(int maxOutputHeight READ maxOutputHeight WRITE setMaxOutputHeight NOTIFY changed)
   /** Target MP4 file size cap in MB (0 = best quality CRF 16, 10 or 25). */
@@ -182,6 +183,7 @@ public:
   QSize framedCanvasSize() const;
   QRectF framedCardRect() const;
   int frameRevision() const { return m_frameRevision; }
+  int finishThumbRevision() const { return m_finishThumbRevision; }
   int maxOutputHeight() const { return m_maxOutputHeight; }
   void setMaxOutputHeight(int height);
   int targetSizeMb() const { return m_targetSizeMb; }
@@ -292,6 +294,7 @@ private:
   void makeThumbnails();
   void renderOverlays();
   void renderFramePreview();
+  void renderFinishThumbnails();
   Frame::Options frameOptions() const;
   /** Writes each pointing mark as a PNG for FFmpeg, adding an input to
    *  `inputs` and its place to `overlays` for each. False when one could not
@@ -320,6 +323,10 @@ private:
   int m_frameAspect = 0;
   double m_framePadding = 0.06;
   int m_frameRevision = 0;
+  int m_finishThumbRevision = 0;
+  int m_finishThumbGen = 0;
+  QImage m_finishSample;
+  QFuture<QVector<QImage>> m_finishThumbFuture;
   QColor m_adaptiveHue;
   Frame::DesktopBackdrop m_desktopBackdrop;
   PointerTelemetry::Track m_pointerTrack;

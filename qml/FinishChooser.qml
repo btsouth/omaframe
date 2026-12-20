@@ -85,7 +85,15 @@ Window {
                 return
             }
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
-            if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {chooser.choose(event.key - Qt.Key_1); event.accepted = true}
+            if (event.key === Qt.Key_Left || event.key === Qt.Key_Comma || event.key === Qt.Key_Less) {
+                chooser.select((chooser.selected + 8) % 9); event.accepted = true
+            } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Period || event.key === Qt.Key_Greater) {
+                chooser.select((chooser.selected + 1) % 9); event.accepted = true
+            } else if (event.key === Qt.Key_Up) {
+                chooser.select((chooser.selected + 6) % 9); event.accepted = true
+            } else if (event.key === Qt.Key_Down) {
+                chooser.select((chooser.selected + 3) % 9); event.accepted = true
+            } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {chooser.choose(event.key - Qt.Key_1); event.accepted = true}
             else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && keyboard.activeFocus) {chooser.finish(); event.accepted = true}
             else if (event.key === Qt.Key_E) {chooser.edit(); event.accepted = true}
             else if (event.key === Qt.Key_P) {chooser.pin(event.modifiers & Qt.ShiftModifier); event.accepted = true}
@@ -117,7 +125,7 @@ Window {
                         spacing: 3
                         Layout.fillWidth: true
                     Text {text: chooser.captureError ? "Capture needs attention" : chooser.pinning ? "Pinning your screenshot…" : chooser.accepting ? "Finishing your screenshot…" : studio.recoveryAction.length ? "Screenshot saved" : "Choose a finish"; color: theme.text; font.family: theme.fontFamily; font.pixelSize: 20; font.weight: Font.Medium; Layout.fillWidth: true; elide: Text.ElideRight}
-                    Text {text: chooser.captureError ? "Your clipboard is unchanged." : studio.recoveryAction.length ? "Retry the unfinished step before continuing." : studio.dimensions + "   ·   Click to select a finish. Double-click, Enter or 1–9 uses it. Press E to edit first."; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight}
+                    Text {text: chooser.captureError ? "Your clipboard is unchanged." : studio.recoveryAction.length ? "Retry the unfinished step before continuing." : studio.dimensions + "   ·   Click, arrows or <> to pick a finish. Double-click, Enter or 1–9 uses it. Press E to edit first."; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight}
                     }
                     StudioButton {text: "Edit"; glyph: "crop"; enabled: chooser.canChoose; hint: "Crop, annotate, redact the selected finish · E"; Keys.forwardTo: [keyboard]; Keys.onReturnPressed: chooser.edit(); Keys.onEnterPressed: chooser.edit(); onClicked: chooser.edit()}
                     Text {text: "E"; color: theme.faint; font.family: theme.fontFamily; font.pixelSize: 12; Layout.rightMargin: 10}

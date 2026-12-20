@@ -239,12 +239,14 @@ Item {
     }
     // Esc steps back one layer: a drag, the selected mark, the mark tool,
     // then the selected part of the timeline.
+    property bool framePanelOpen: false
     function stepBack() {
         if (markLane.dragging) markLane.cancel();
         else if (markCanvas.dragging) markCanvas.cancelDrag();
         else if (markSelected) video.marks.clearSelection();
         else if (tool !== "select") tool = "select";
-        else clearSelection();
+        else if (hasSelection || selectedCut >= 0) clearSelection();
+        else if (framePanelOpen) framePanelOpen = false;
     }
     function deleteSelected() {
         if (markSelected) video.marks.deleteSelected();
@@ -512,6 +514,7 @@ Item {
         target: video
         function onOpening() {
             pane.loadingEditState = true;
+            pane.framePanelOpen = false;
             markLane.cancel();
             pane.pendingUndo = null;
         }
@@ -568,10 +571,10 @@ Item {
         pane.clearSelection();
     }
 
-    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened || soundMenu.opened
+    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || soundMenu.opened || frameAspectChoice.popup.visible || frameResChoice.popup.visible || frameSizeChoice.popup.visible
     readonly property bool keys: visible && editable && shortcutsAllowed && !typing && !popupOpen && !markCanvas.dragging && !markLane.dragging
     Shortcut { sequence: "Space"; enabled: pane.keys; onActivated: pane.togglePlay() }
-    Shortcut { sequence: "F"; enabled: pane.keys; onActivated: { pane.pushUndo(); video.frameEnabled = !video.frameEnabled; } }
+    Shortcut { sequence: "F"; enabled: pane.keys; onActivated: pane.framePanelOpen = !pane.framePanelOpen }
     Repeater {
         model: 9
         Item {
@@ -585,7 +588,7 @@ Item {
     }
     Shortcut { sequence: "I"; enabled: pane.keys; onActivated: pane.setIn() }
     Shortcut { sequence: "O"; enabled: pane.keys; onActivated: pane.setOut() }
-    Shortcut { sequence: "Escape"; enabled: (pane.keys || markCanvas.dragging || markLane.dragging) && (pane.barMode !== "none" || markCanvas.dragging || markLane.dragging); onActivated: pane.stepBack() }
+    Shortcut { sequence: "Escape"; enabled: (pane.keys || markCanvas.dragging || markLane.dragging) && (pane.barMode !== "none" || pane.framePanelOpen || markCanvas.dragging || markLane.dragging); onActivated: pane.stepBack() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: pane.keys && (pane.hasSelection || pane.markSelected); onActivated: pane.deleteSelected() }
     Shortcut { sequence: "C"; enabled: pane.keys; onActivated: pane.useTool("crop") }
     Shortcut { sequence: "Z"; enabled: pane.keys; onActivated: pane.useTool("zoom") }
@@ -773,120 +776,6 @@ Item {
                 wrapMode: Text.Wrap
             }
             StudioButton {
-                id: frameMenuButton
-                objectName: "videoFrameButton"
-                visible: pane.loaded
-                text: video.frameActive ? ("Frame · " + video.frameStyles[video.frameStyle]) : "Frame"
-                quiet: !video.frameActive
-                selected: video.frameActive
-                glyph: "spark"
-                enabled: pane.editable
-                hint: "Frame this video with Omaframe finishes, aspect ratio, or size target · F / 1–9"
-                onClicked: frameMenu.opened ? frameMenu.close() : frameMenu.open()
-                Popup {
-                    id: frameMenu
-                    y: parent.height + 6
-                    x: Math.min(0, pane.width - frameMenuButton.x - width - 22)
-                    width: 320; padding: 16; modal: true; focus: true
-                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                    background: Rectangle { color: theme.alpha(theme.background, 1); radius: theme.radius; border.width: 2; border.color: theme.frame }
-                    contentItem: ColumnLayout {
-                        spacing: 10
-                        Text { text: "Frame & export"; color: theme.text; font.pixelSize: 14; font.weight: Font.Medium }
-                        RecordToggle {
-                            objectName: "videoFrameToggle"
-                            Layout.fillWidth: true
-                            text: "Frame video (F)"
-                            checked: video.frameEnabled
-                            onToggled: { pane.pushUndo(); video.frameEnabled = checked; }
-                        }
-                        Caption { text: "FINISH (1–9)" }
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 3
-                            columnSpacing: 6
-                            rowSpacing: 6
-                            Repeater {
-                                model: video.frameStyles
-                                StudioButton {
-                                    required property int index
-                                    required property string modelData
-                                    Layout.fillWidth: true
-                                    implicitHeight: 28
-                                    text: modelData
-                                    quiet: !(video.frameActive ? video.frameStyle === index : index === 8)
-                                    selected: video.frameActive ? video.frameStyle === index : index === 8
-                                    onClicked: { pane.pushUndo(); video.frameStyle = index; }
-                                }
-                            }
-                        }
-                        Caption { text: "ASPECT RATIO" }
-                        Choice {
-                            Layout.fillWidth: true
-                            enabled: video.frameActive
-                            model: ["Auto", "1:1 square", "16:9 widescreen", "4:3 classic", "9:16 vertical"]
-                            currentIndex: video.frameAspect
-                            onActivated: { pane.pushUndo(); video.frameAspect = currentIndex; }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Caption { text: "PADDING"; Layout.fillWidth: true }
-                            Text { text: Math.round(video.framePadding * 100) + "%"; color: theme.muted; font.pixelSize: 11 }
-                        }
-                        ThemedSlider {
-                            Layout.fillWidth: true
-                            enabled: video.frameActive
-                            from: 0.02; to: 0.22; stepSize: 0.01
-                            value: video.framePadding
-                            property bool undoRecorded: false
-                            onPressedChanged: if (!pressed) undoRecorded = false
-                            onMoved: {
-                                if (!undoRecorded) {
-                                    pane.pushUndo();
-                                    undoRecorded = true;
-                                }
-                                video.framePadding = value;
-                            }
-                        }
-                        Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
-                        Caption { text: "OUTPUT SIZE & SHARING" }
-                        Choice {
-                            Layout.fillWidth: true
-                            model: ["Original resolution", "Cap at 1080p"]
-                            currentIndex: video.maxOutputHeight === 1080 ? 1 : 0
-                            onActivated: video.maxOutputHeight = currentIndex === 1 ? 1080 : 0
-                        }
-                        Choice {
-                            Layout.fillWidth: true
-                            model: ["Best quality (CRF 16)", "Fit under 10 MB (Discord / GitHub)", "Fit under 25 MB (Email / X)"]
-                            currentIndex: video.targetSizeMb === 10 ? 1 : video.targetSizeMb === 25 ? 2 : 0
-                            onActivated: video.targetSizeMb = [0, 10, 25][currentIndex]
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            StudioButton {
-                                Layout.fillWidth: true
-                                implicitHeight: 30
-                                text: "Screenshot frame"
-                                glyph: "image"
-                                quiet: true
-                                hint: "Open the current paused frame in the screenshot editor"
-                                onClicked: { frameMenu.close(); pane.pause(); video.grabFrame(pane.head); }
-                            }
-                            StudioButton {
-                                visible: video.hasOmacut
-                                implicitHeight: 30
-                                text: "Omacut"
-                                quiet: true
-                                hint: "Open this video in Omacut"
-                                onClicked: { frameMenu.close(); video.openInOmacut(); }
-                            }
-                        }
-                    }
-                }
-            }
-            StudioButton {
                 id: cameraMenuButton
                 visible: video.cameraSource.toString().length > 0
                 text: "Camera"; quiet: true; glyph: "record"; enabled: pane.editable
@@ -946,6 +835,11 @@ Item {
                 color: theme.muted
             }
         }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 12
 
         Rectangle {
             id: stage
@@ -1332,6 +1226,247 @@ Item {
             }
         }
 
+        // Visual right-hand Frame & export side panel (matches screenshot finish rail)
+        Rectangle {
+            id: framePanel
+            objectName: "videoFramePanel"
+            visible: pane.framePanelOpen && pane.loaded
+            Layout.preferredWidth: Math.min(284, Math.max(230, Math.round(pane.width * 0.27)))
+            Layout.fillHeight: true
+            radius: theme.radius
+            color: theme.alpha(theme.background, 1)
+            border.width: 1
+            border.color: theme.controlBorder
+            clip: true
+
+            ScrollView {
+                id: framePanelScroll
+                anchors.fill: parent
+                clip: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                enabled: pane.editable
+
+                ColumnLayout {
+                    width: framePanelScroll.availableWidth
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 14
+                        Layout.rightMargin: 10
+                        Layout.topMargin: 12
+                        Caption { text: "FRAME & EXPORT"; Layout.fillWidth: true }
+                        StudioButton {
+                            glyph: "close"
+                            quiet: true
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            hint: "Close Frame panel · F or Esc"
+                            onClicked: pane.framePanelOpen = false
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 8
+                        rowSpacing: 8
+                        Repeater {
+                            model: 8
+                            Item {
+                                id: vFinishTile
+                                objectName: "videoFinishTile"
+                                required property int index
+                                readonly property bool chosen: video.frameActive && video.frameStyle === index
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 82
+
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 62
+                                    radius: theme.radius
+                                    color: vTileMouse.containsMouse ? theme.hoverFill : theme.well
+                                    border.width: vFinishTile.chosen || vFinishTile.activeFocus ? 2 : 1
+                                    border.color: vFinishTile.activeFocus ? theme.focusBorder
+                                        : vFinishTile.chosen ? theme.selectedText
+                                        : vTileMouse.containsMouse ? theme.hoverBorder : theme.controlBorder
+                                    Image {
+                                        anchors.fill: parent
+                                        anchors.margins: 4
+                                        source: pane.loaded && video.finishThumbRevision > 0
+                                            ? ("image://videomarks/vfinish" + index + "?" + video.finishThumbRevision)
+                                            : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        cache: false
+                                        asynchronous: true
+                                        retainWhileLoading: true
+                                    }
+                                    Rectangle {
+                                        visible: vFinishTile.chosen
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 4
+                                        width: 16
+                                        height: 16
+                                        radius: theme.radius
+                                        color: theme.accent
+                                        Glyph {
+                                            anchors.centerIn: parent
+                                            name: "check"
+                                            width: 12
+                                            height: 12
+                                            ink: theme.onAccent
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    y: 66
+                                    width: parent.width
+                                    spacing: 4
+                                    Text {
+                                        text: video.frameStyles[index]
+                                        color: vFinishTile.chosen ? theme.selectedText : theme.muted
+                                        font.pixelSize: 11
+                                        font.weight: vFinishTile.chosen ? Font.DemiBold : Font.Normal
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        text: String(index + 1)
+                                        color: theme.faint
+                                        font.pixelSize: 10
+                                    }
+                                }
+                                MouseArea {
+                                    id: vTileMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        pane.pushUndo();
+                                        video.frameStyle = index;
+                                    }
+                                }
+                                Accessible.role: Accessible.Button
+                                Accessible.name: video.frameStyles[index] + " video finish"
+                                Accessible.onPressAction: { pane.pushUndo(); video.frameStyle = index; }
+                                activeFocusOnTab: true
+                                Keys.onReturnPressed: { pane.pushUndo(); video.frameStyle = index; }
+                                Keys.onSpacePressed: { pane.pushUndo(); video.frameStyle = index; }
+                            }
+                        }
+                    }
+
+                    StudioButton {
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.fillWidth: true
+                        text: "Raw · no border (9)"
+                        glyph: "image"
+                        selected: !video.frameActive
+                        quiet: video.frameActive
+                        implicitHeight: 32
+                        hint: "Keep the video unframed without a border · 9"
+                        onClicked: { pane.pushUndo(); video.frameEnabled = false; }
+                    }
+
+                    Rectangle { Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.fillWidth: true; height: 1; color: theme.separator }
+
+                    ColumnLayout {
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.fillWidth: true
+                        spacing: 8
+                        enabled: video.frameActive
+                        opacity: enabled ? 1 : 0.45
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Padding"; font.pixelSize: 12; color: theme.text; Layout.fillWidth: true }
+                            Text { text: Math.round(video.framePadding * 100) + "%"; font.pixelSize: 11; color: theme.selectedText }
+                        }
+                        ThemedSlider {
+                            Layout.fillWidth: true
+                            from: 0.02; to: 0.22; stepSize: 0.01
+                            value: video.framePadding
+                            property bool undoRecorded: false
+                            onPressedChanged: if (!pressed) undoRecorded = false
+                            onMoved: {
+                                if (!undoRecorded) {
+                                    pane.pushUndo();
+                                    undoRecorded = true;
+                                }
+                                video.framePadding = value;
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Canvas"; font.pixelSize: 12; color: theme.text; Layout.fillWidth: true }
+                            Choice {
+                                id: frameAspectChoice
+                                model: ["Auto", "1:1 square", "16:9", "4:3", "9:16"]
+                                currentIndex: video.frameAspect
+                                implicitWidth: 120
+                                implicitHeight: 30
+                                font.pixelSize: 11
+                                onActivated: { pane.pushUndo(); video.frameAspect = currentIndex; }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.fillWidth: true; height: 1; color: theme.separator }
+
+                    ColumnLayout {
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Caption { text: "OUTPUT SIZE & SHARING" }
+                        Choice {
+                            id: frameResChoice
+                            Layout.fillWidth: true
+                            model: ["Original resolution", "Cap at 1080p"]
+                            currentIndex: video.maxOutputHeight === 1080 ? 1 : 0
+                            onActivated: video.maxOutputHeight = currentIndex === 1 ? 1080 : 0
+                        }
+                        Choice {
+                            id: frameSizeChoice
+                            Layout.fillWidth: true
+                            model: ["Best quality (CRF 16)", "Fit under 10 MB (Discord / GitHub)", "Fit under 25 MB (Email / X)"]
+                            currentIndex: video.targetSizeMb === 10 ? 1 : video.targetSizeMb === 25 ? 2 : 0
+                            onActivated: video.targetSizeMb = [0, 10, 25][currentIndex]
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            StudioButton {
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                text: "Screenshot frame"
+                                glyph: "image"
+                                quiet: true
+                                hint: "Open the current paused frame in the screenshot editor"
+                                onClicked: { pane.pause(); video.grabFrame(pane.head); }
+                            }
+                            StudioButton {
+                                visible: video.hasOmacut
+                                implicitHeight: 30
+                                text: "Omacut"
+                                quiet: true
+                                hint: "Open this video in Omacut"
+                                onClicked: video.openInOmacut()
+                            }
+                        }
+                    }
+                    Item { Layout.preferredHeight: 8 }
+                }
+            }
+        }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: pane.compact ? 8 : 14
@@ -1489,6 +1624,18 @@ Item {
             Layout.fillWidth: true
             Layout.topMargin: 6
             spacing: 6
+            StudioButton {
+                id: framePanelButton
+                objectName: "videoFrameButton"
+                text: video.frameActive ? ("Frame · " + video.frameStyles[video.frameStyle]) : "Frame"
+                glyph: "spark"
+                selected: pane.framePanelOpen || video.frameActive
+                quiet: !selected
+                implicitHeight: 36
+                enabled: pane.editable
+                hint: "Open visual finishes, aspect ratio, and size controls · F / 1–9"
+                onClicked: pane.framePanelOpen = !pane.framePanelOpen
+            }
             StudioButton {
                 text: "Crop"; glyph: "crop"; selected: pane.tool === "crop"; quiet: !selected
                 implicitHeight: 36; enabled: pane.editable
