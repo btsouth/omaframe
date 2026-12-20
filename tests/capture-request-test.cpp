@@ -117,6 +117,19 @@ private slots:
     QVERIFY(decode({{"command", "clipboard"}}, cmd, seconds, override));
     QCOMPARE(cmd, QString("clipboard"));
   }
+  void screenshotDetachesOnlyWhenEditorIsOpen() {
+    using CaptureRequest::shouldDetachScreenshot;
+    for (const auto *cmd : {"capture", "screen", "repeat", "scroll"}) {
+      QVERIFY(shouldDetachScreenshot(cmd, true, false, false, false));
+      QVERIFY(!shouldDetachScreenshot(cmd, false, false, false, false));
+      QVERIFY(!shouldDetachScreenshot(cmd, true, true, false, false));
+      QVERIFY(!shouldDetachScreenshot(cmd, true, false, true, false));
+      QVERIFY(!shouldDetachScreenshot(cmd, true, false, false, true));
+    }
+    for (const auto *cmd :
+         {"record", "studio", "history", "clipboard", "open", "stop-recording"})
+      QVERIFY(!shouldDetachScreenshot(cmd, true, false, false, false));
+  }
 };
 
 QTEST_GUILESS_MAIN(CaptureRequestTest)

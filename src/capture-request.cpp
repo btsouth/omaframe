@@ -114,6 +114,16 @@ CaptureRequest::Handling CaptureRequest::handle(const QString &command,
   return busy ? Handling::Busy : Handling::Proceed;
 }
 
+bool CaptureRequest::shouldDetachScreenshot(const QString &command,
+                                            bool editorOpen,
+                                            bool recordingActive,
+                                            bool quickMode, bool delayed) {
+  if (!editorOpen || recordingActive || quickMode || delayed)
+    return false;
+  return command == "capture" || command == "screen" || command == "repeat" ||
+         command == "scroll";
+}
+
 bool CaptureRequest::dispatchControl(const QString &command,
                                      bool recordingActive,
                                      std::function<void(const QString &)> pause,

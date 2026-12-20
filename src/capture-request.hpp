@@ -19,6 +19,11 @@ bool decode(const QJsonObject &request, QString &command, int &seconds,
             ChooserOverride &override);
 enum class Handling { Proceed, Cancel, Busy };
 Handling handle(const QString &command, bool delayed, bool busy);
+// Screenshot shortcuts arriving while the Studio window is actively editing a
+// video or image run in a detached short-lived process so the open editor stays
+// untouched and visible (even allowing screenshots of Omaframe itself).
+bool shouldDetachScreenshot(const QString &command, bool editorOpen,
+                            bool recordingActive, bool quickMode, bool delayed);
 // Recording controls always dispatch before screenshot cancellation/busy gates.
 // The pause handler owns its asynchronous IPC reply.
 bool dispatchControl(const QString &command, bool recordingActive,

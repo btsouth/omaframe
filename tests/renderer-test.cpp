@@ -187,10 +187,21 @@ private slots:
   void paddingFitsSmallAndLargeCaptures() {
     const auto options = Frame::Options{};
     QCOMPARE(Frame::outputSize({200, 100}, options), QSize(232, 132));
-    QCOMPARE(Frame::outputSize({3840, 2160}, options), QSize(4032, 2352));
+    // 5% of 2160 is 108 px on each side -> 3840+216 x 2160+216.
+    QCOMPARE(Frame::outputSize({3840, 2160}, options), QSize(4056, 2376));
     auto outline = options;
     outline.style = 5;
-    QCOMPARE(Frame::outputSize({3840, 2160}, outline), QSize(3952, 2272));
+    // Outline uses 0.6x rate: round(2160 * 0.05 * 0.6) = 65 px per side.
+    QCOMPARE(Frame::outputSize({3840, 2160}, outline), QSize(3970, 2290));
+    // Padding slider grows cleanly past 8% all the way to 22% on 1080p and 4K.
+    const QSize hd8 = Frame::outputSize({1920, 1080}, {0, 0.08, 0});
+    const QSize hd15 = Frame::outputSize({1920, 1080}, {0, 0.15, 0});
+    const QSize hd22 = Frame::outputSize({1920, 1080}, {0, 0.22, 0});
+    QVERIFY(hd15.width() > hd8.width() && hd15.height() > hd8.height());
+    QVERIFY(hd22.width() > hd15.width() && hd22.height() > hd15.height());
+    const QSize uhd8 = Frame::outputSize({3840, 2160}, {0, 0.08, 0});
+    const QSize uhd22 = Frame::outputSize({3840, 2160}, {0, 0.22, 0});
+    QVERIFY(uhd22.width() > uhd8.width() && uhd22.height() > uhd8.height());
   }
   void aspectNeverCropsSource() {
     const QSize landscape(1920, 1080);

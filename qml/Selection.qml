@@ -26,7 +26,7 @@ Window {
     title: "Omaframe selection"
     Shortcut {sequence: "Escape"; enabled: window.visible; onActivated: studio.cancelSelection()}
     Shortcut {sequence: "H"; enabled: window.visible && !window.dragging; onActivated: window.toggleBar()}
-    Shortcut {sequence: "Tab"; enabled: window.visible && !window.dragging; onActivated: window.toggleMode()}
+    Shortcut {sequence: "Tab"; enabled: window.visible && !window.dragging && !studio.detachedCapture; onActivated: window.toggleMode()}
     Shortcut {sequence: "S"; enabled: window.visible && !window.dragging; onActivated: window.toggleScroll()}
     Shortcut {sequence: "F"; enabled: window.visible && !window.dragging && !studio.scrollSelection; onActivated: window.wholeDisplay()}
     Shortcut {sequence: "D"; enabled: window.visible && !window.dragging && studio.recordingSelection; onActivated: recorder.desktopAudio = !recorder.desktopAudio}
@@ -447,6 +447,7 @@ Window {
                 onActivated: if (studio.recordingSelection || studio.scrollSelection) studio.useScreenshotSelection()
             }
             ModeButton {
+                visible: !studio.detachedCapture
                 label: "Video"
                 glyph: "record"
                 chosen: studio.recordingSelection
@@ -560,8 +561,8 @@ Window {
                 onActivated: studio.recordingOptions(window.monitorName)
             }
             Rectangle {visible: bar.showHints; Layout.fillHeight: true; Layout.topMargin: 6; Layout.bottomMargin: 6; Layout.leftMargin: 4; Layout.rightMargin: 4; width: 1; color: theme.separator}
-            Keycap {visible: bar.showHints; key: "Tab"}
-            Text {visible: bar.showHints; text: studio.recordingSelection ? "Screenshot" : "Video"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12; Layout.rightMargin: 6}
+            Keycap {visible: bar.showHints && !studio.detachedCapture; key: "Tab"}
+            Text {visible: bar.showHints && !studio.detachedCapture; text: studio.recordingSelection ? "Screenshot" : "Video"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12; Layout.rightMargin: 6}
             Keycap {visible: bar.showHints; key: "S"}
             Text {visible: bar.showHints; text: studio.scrollSelection ? "Screenshot" : "Scroll"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12; Layout.rightMargin: 6}
             Keycap {
