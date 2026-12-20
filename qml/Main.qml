@@ -218,6 +218,7 @@ ApplicationWindow {
             markCanvas.cancelText();
             root.editing = false;
             root.videoMode = false;
+            root.recordingReview = false;
             root.tool = "select";
             if (root.historyMode && studio.hasImage) {
                 root.historyMode = false;
@@ -315,8 +316,8 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+V"
-        enabled: root.shortcutsAllowed && !root.videoMode && !root.working && (!root.editing || !studio.hasImage)
-        onActivated: studio.openClipboard()
+        enabled: root.shortcutsAllowed && !root.videoMode && !root.working && (!root.editing || !studio.marks.canPaste)
+        onActivated: root.requestNavigation("clipboard")
     }
     Shortcut {
         sequences: ["Return", "Enter"]
@@ -858,7 +859,7 @@ ApplicationWindow {
                     quiet: true
                     enabled: !root.working
                     hint: "Open an image from the clipboard · Ctrl+V"
-                    onClicked: studio.openClipboard()
+                    onClicked: root.requestNavigation("clipboard")
                 }
                 StudioButton {
                     visible: !studio.quickMode

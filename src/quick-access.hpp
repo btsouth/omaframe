@@ -2,11 +2,13 @@
 #include "studio.hpp"
 #include <QByteArray>
 #include <QObject>
+#include <QProcess>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTimer>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 /** Floating post-capture Finish Card: a short-lived, non-focus-stealing corner
@@ -35,6 +37,19 @@ public:
   ~QuickAccessController() override;
 
   void setEngine(QQmlEngine *engine) { m_engine = engine; }
+  void setEditHandler(std::function<bool(const Studio::Snapshot &)> handler) {
+    m_editHandler = std::move(handler);
+  }
+  /** Optional override for tests to inject clipboard copy behavior without
+   *  spawning wl-copy. */
+  void setCopyHandler(
+      std::function<bool(const QByteArray &, QString &)> handler) {
+    m_copyHandler = std::move(handler);
+  }
+  void setSyncDraftHandler(
+      std::function<bool(const Studio::Snapshot &)> handler) {
+    m_syncDraftHandler = std::move(handler);
+  }
 
   bool active() const { return m_active; }
   bool busy() const { return m_busy; }
@@ -62,6 +77,7 @@ public:
   Q_INVOKABLE void hideSecrets();
   Q_INVOKABLE void edit();
   Q_INVOKABLE void pin(bool withFinish = false);
+  Q_INVOKABLE void pinInteractive();
   Q_INVOKABLE void trash();
   Q_INVOKABLE void startDrag(QQuickItem *sourceItem);
 
@@ -70,31 +86,47 @@ signals:
   void dismissed();
   void editRequested(const Studio::Snapshot &snapshot);
   void pinRequested(const Studio::Snapshot &snapshot, bool withFinish);
+  void snapshotUpdated(const Studio::Snapshot &snapshot);
   void trashed(const QString &path);
 
 private:
   bool ensureWindow(const QString &monitorName, const QRectF &sourceArea);
   void updateTimer();
-  void renderAndApply(bool reCopy);
+  void loadInitialAsync();
+  void renderCandidate(const Studio::Snapshot &candidate, bool reCopy,
+                       bool isPrivacyUpdate, const QString &successNote);
+  void commitPublished(const Studio::Snapshot &candidate,
+                       const QByteArray &png, const QImage &preview,
+                       const QString &newFilePath, bool isPrivacyUpdate,
+                       const QString &successNote);
+  void cancelCopyProcess();
   void startSecretScan();
   void stopSecretScan();
   QVector<QRectF> uncoveredSecrets() const;
-  void loadCurrentPng();
+  void cleanupOwnedRuntimeFile();
 
   ImageStore *m_store = nullptr;
   QQmlEngine *m_engine = nullptr;
   QQuickWindow *m_window = nullptr;
+  std::function<bool(const Studio::Snapshot &)> m_editHandler;
+  std::function<bool(const QByteArray &, QString &)> m_copyHandler;
+  std::function<bool(const Studio::Snapshot &)> m_syncDraftHandler;
   Studio::Snapshot m_snapshot;
   QByteArray m_pngBytes;
   QImage m_preview;
+  QString m_ownedRuntimeFile;
   QString m_statusNote;
   QTimer m_dismissTimer;
+  QProcess *m_copyProcess = nullptr;
   int m_revision = 0;
   int m_renderGeneration = 0;
   int m_scanGeneration = 0;
   std::shared_ptr<std::atomic_bool> m_scanCancel;
   bool m_active = false;
   bool m_busy = false;
+  bool m_scanning = false;
+  bool m_privacyPending = false;
   bool m_hovered = false;
   bool m_dragging = false;
+  bool m_draggedRuntimeFile = false;
 };

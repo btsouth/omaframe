@@ -296,7 +296,8 @@ QImage History::draftPreview(const Entry &e) {
   if (!error.isEmpty() || edited.isNull())
     return {};
   Frame::Options options;
-  options.style = std::clamp(doc.value("style").toInt(), 0, 8);
+  options.style = Frame::migrateStyle(doc.value("style").toInt(),
+                                      doc.value("styleVersion").toInt(1));
   options.padding = std::clamp(doc.value("padding").toDouble(.05), .02, .22);
   options.aspect = std::clamp(doc.value("aspect").toInt(), 0, 4);
   const auto finished = Frame::compose(edited, options, 320);

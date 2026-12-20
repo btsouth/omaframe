@@ -23,13 +23,9 @@ Window {
         border.width: 2
         border.color: quickCard.secretCount > 0 ? theme.urgent : theme.popupFrame
 
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: function(event) {
-                if (event.angleDelta.y !== 0)
-                    quickCard.cycleStyle(event.angleDelta.y > 0 ? -1 : 1)
-            }
-        }
+        // Finish switching uses the explicit arrow buttons below rather than
+        // scroll wheel so stray scrolling over the corner card never rewrites
+        // the clipboard (and KeyboardInteractivityNone does not receive Shift).
 
         ColumnLayout {
             id: cardContent
@@ -74,7 +70,7 @@ Window {
                     Text {
                         id: dragHint
                         anchors.centerIn: parent
-                        text: "Drag to drop · Wheel for finish"
+                        text: "Drag to drop · Click to edit"
                         color: theme.muted
                         font.family: theme.fontFamily
                         font.pixelSize: 10
@@ -95,7 +91,7 @@ Window {
                         dragStarted = false
                     }
                     onPositionChanged: function(mouse) {
-                        if (!pressed || dragStarted)
+                        if (!pressed || dragStarted || quickCard.busy)
                             return
                         if (Math.hypot(mouse.x - pressX, mouse.y - pressY) >= Qt.styleHints.startDragDistance) {
                             dragStarted = true
@@ -186,8 +182,12 @@ Window {
                     glyph: "pin"
                     quiet: true
                     enabled: !quickCard.busy
-                    hint: "Pin screenshot (Shift+click keeps finish)"
+                    hint: "Pin screenshot (right-click keeps finish)"
                     onClicked: quickCard.pin(false)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: if (!quickCard.busy) quickCard.pin(true)
+                    }
                 }
                 StudioButton {
                     visible: quickCard.saved

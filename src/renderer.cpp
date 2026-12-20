@@ -147,6 +147,17 @@ QStringList styleNames() {
           "Outline", "Desktop", "Ember", "Raw"};
 }
 
+int migrateStyle(int style, int styleVersion) {
+  int clamped = std::clamp(style, 0, 8);
+  if (styleVersion < 2) {
+    if (clamped == 6)
+      clamped = 1; // Legacy Studio -> Slate
+    else if (clamped == 7)
+      clamped = 3; // Legacy Ambient -> Aurora
+  }
+  return clamped;
+}
+
 static QRect pixelRect(QSize size, QPointF from, QPointF to) {
   // Normalized integer edges can land a few ulps either side of a pixel
   // after serialization. Do not enlarge those crops by another pixel.
@@ -1115,14 +1126,27 @@ Layout computeLayout(QSize framedSourceSize, const Options &o, int maxEdge,
   const QSize target =
       boundedCanvas(full, maxEdge, maxPixels, evenDimensions);
   const double scale =
-      std::min(double(target.width()) / std::max(1, full.width()),
-               double(target.height()) / std::max(1, full.height()));
-  const double w = framedSourceSize.width() * scale;
-  const double h = framedSourceSize.height() * scale;
+      std::min({1.0, double(target.width()) / std::max(1, full.width()),
+                double(target.height()) / std::max(1, full.height())});
+  double w = framedSourceSize.width() * scale;
+  double h = framedSourceSize.height() * scale;
+  double x = (target.width() - w) / 2.0;
+  double y = (target.height() - h) / 2.0;
+  if (evenDimensions) {
+    // Snap card placement to integer pixels so FFmpeg's integer pad/overlay
+    // aligns exactly with the cutout hole without a sub-pixel seam.
+    const int iw = std::max(2, int(std::lround(w)) & ~1);
+    const int ih = std::max(2, int(std::lround(h)) & ~1);
+    const int ix = std::max(0, (target.width() - iw) / 2);
+    const int iy = std::max(0, (target.height() - ih) / 2);
+    w = std::min(iw, target.width());
+    h = std::min(ih, target.height());
+    x = ix;
+    y = iy;
+  }
   layout.fullSize = full;
   layout.canvasSize = target;
-  layout.cardRect =
-      QRectF((target.width() - w) / 2.0, (target.height() - h) / 2.0, w, h);
+  layout.cardRect = QRectF(x, y, w, h);
   layout.cornerRadius = std::min(w, h) * 0.016;
   layout.scale = scale;
   layout.raw = false;

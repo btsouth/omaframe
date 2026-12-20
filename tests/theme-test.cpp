@@ -194,6 +194,15 @@ private slots:
     QVERIFY(QFile::link(wallA, state.path() + "/current/background"));
     OmarchyTheme omarchy(nullptr, state.path(), config.path(), false);
     QCOMPARE(omarchy.wallpaperPath(), QFileInfo(wallA).canonicalFilePath());
+
+    // Replacing wallpaper content at the same path must still emit changed().
+    QSignalSpy changed(&omarchy, &OmarchyTheme::changed);
+    QFile replace(wallA);
+    QVERIFY(replace.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    replace.write("updated-wallpaper-bytes");
+    replace.close();
+    omarchy.reload();
+    QCOMPARE(changed.count(), 1);
   }
 };
 

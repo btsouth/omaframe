@@ -418,6 +418,24 @@ private slots:
     QVERIFY2(dimmed.red() < 150 && dimmed.green() < 150 && dimmed.blue() < 150,
              qPrintable(dimmed.name()));
   }
+  void styleMigrationAndEvenLayoutAvoidUpscaleAndSubpixelSeams() {
+    QCOMPARE(Frame::migrateStyle(6, 1), 1);
+    QCOMPARE(Frame::migrateStyle(7, 1), 3);
+    QCOMPARE(Frame::migrateStyle(6, 2), 6);
+    QCOMPARE(Frame::migrateStyle(7, 2), 7);
+    QCOMPARE(Frame::migrateStyle(0, 1), 0);
+    QCOMPARE(Frame::migrateStyle(8, 1), 8);
+
+    const Frame::Layout layout =
+        Frame::computeLayout(QSize(101, 101), {0, 0.06, 0}, 0, 0, true);
+    QVERIFY(layout.scale <= 1.0);
+    QCOMPARE(layout.canvasSize.width() % 2, 0);
+    QCOMPARE(layout.canvasSize.height() % 2, 0);
+    QCOMPARE(layout.cardRect.x(), std::round(layout.cardRect.x()));
+    QCOMPARE(layout.cardRect.y(), std::round(layout.cardRect.y()));
+    QCOMPARE(layout.cardRect.width(), std::round(layout.cardRect.width()));
+    QCOMPARE(layout.cardRect.height(), std::round(layout.cardRect.height()));
+  }
 };
 QTEST_MAIN(RendererTest)
 #include "renderer-test.moc"

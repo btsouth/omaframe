@@ -1,4 +1,5 @@
 #include "quick-access.hpp"
+#include "marks.hpp"
 #include <LayerShellQt/Window>
 #include <QBuffer>
 #include <QDir>
@@ -11,6 +12,7 @@
 #include <QMimeData>
 #include <QPixmap>
 #include <QQmlComponent>
+#include <QSaveFile>
 #include <QScreen>
 #include <QUrl>
 #include <QtConcurrent>
@@ -23,6 +25,20 @@ QScreen *screenNamed(const QString &name) {
       return s;
   return QGuiApplication::primaryScreen();
 }
+
+bool writePngBytesAtomically(const QString &path, const QByteArray &png,
+                             QString &error) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    error = file.errorString();
+    return false;
+  }
+  if (file.write(png) != png.size() || !file.commit()) {
+    error = file.errorString();
+    return false;
+  }
+  return true;
+}
 } // namespace
 
 QuickAccessController::QuickAccessController(ImageStore *store, QObject *parent)
@@ -33,11 +49,33 @@ QuickAccessController::QuickAccessController(ImageStore *store, QObject *parent)
 }
 
 QuickAccessController::~QuickAccessController() {
+  cancelCopyProcess();
   stopSecretScan();
+  cleanupOwnedRuntimeFile();
   if (m_window) {
     m_window->hide();
     m_window->destroy();
     delete m_window;
+  }
+}
+
+void QuickAccessController::cancelCopyProcess() {
+  if (!m_copyProcess)
+    return;
+  QProcess *proc = m_copyProcess;
+  m_copyProcess = nullptr;
+  proc->disconnect(this);
+  if (proc->state() != QProcess::NotRunning) {
+    proc->kill();
+    proc->waitForFinished(500);
+  }
+  proc->deleteLater();
+}
+
+void QuickAccessController::cleanupOwnedRuntimeFile() {
+  if (!m_ownedRuntimeFile.isEmpty()) {
+    QFile::remove(m_ownedRuntimeFile);
+    m_ownedRuntimeFile.clear();
   }
 }
 
@@ -62,9 +100,12 @@ QVector<QRectF> QuickAccessController::uncoveredSecrets() const {
   QVector<QRectF> open;
   if (m_snapshot.original.isNull())
     return open;
+  const QRectF crop = Frame::cropBounds(m_snapshot.edits);
   const QPointF tolerance(1. / std::max(1, m_snapshot.original.width()),
                           1. / std::max(1, m_snapshot.original.height()));
   for (const QRectF &secret : m_snapshot.secrets) {
+    if (!crop.intersects(secret))
+      continue;
     const bool hidden = std::any_of(
         m_snapshot.edits.cbegin(), m_snapshot.edits.cend(),
         [&](const Frame::Edit &e) {
@@ -86,43 +127,84 @@ int QuickAccessController::secretCount() const {
   return uncoveredSecrets().size();
 }
 
-void QuickAccessController::loadCurrentPng() {
+void QuickAccessController::loadInitialAsync() {
   m_pngBytes.clear();
   m_preview = {};
-  if (!m_snapshot.filePath.isEmpty()) {
-    QFile f(m_snapshot.filePath);
-    if (f.open(QIODevice::ReadOnly)) {
-      m_pngBytes = f.readAll();
-      QImage img;
-      if (img.loadFromData(m_pngBytes, "PNG"))
-        m_preview = img.scaled(480, 320, Qt::KeepAspectRatio,
-                               Qt::SmoothTransformation);
+  m_busy = true;
+  const int generation = ++m_renderGeneration;
+
+  struct InitResult {
+    QImage preview;
+    QByteArray png;
+    QString error;
+  };
+  const Studio::Snapshot snap = m_snapshot;
+  auto *watcher = new QFutureWatcher<InitResult>(this);
+  connect(watcher, &QFutureWatcher<InitResult>::finished, this,
+          [this, watcher, generation] {
+            const InitResult r = watcher->result();
+            watcher->deleteLater();
+            if (generation != m_renderGeneration || !m_active)
+              return;
+            m_busy = false;
+            if (!r.error.isEmpty()) {
+              m_statusNote = r.error;
+            } else {
+              m_pngBytes = r.png;
+              m_preview = r.preview;
+              if (!m_snapshot.saved && !m_pngBytes.isEmpty()) {
+                const QString unique = Studio::writeRuntimeCopyPng(m_pngBytes);
+                if (!unique.isEmpty()) {
+                  cleanupOwnedRuntimeFile();
+                  m_ownedRuntimeFile = unique;
+                  m_snapshot.filePath = unique;
+                } else {
+                  m_snapshot.filePath.clear();
+                }
+              }
+              if (m_store && !m_preview.isNull()) {
+                m_store->put("quickcard", m_preview);
+                ++m_revision;
+              }
+            }
+            updateTimer();
+            emit changed();
+          });
+  watcher->setFuture(QtConcurrent::run([snap] {
+    InitResult r;
+    if (!snap.filePath.isEmpty()) {
+      QFile f(snap.filePath);
+      if (f.open(QIODevice::ReadOnly)) {
+        r.png = f.readAll();
+        QImage img;
+        if (img.loadFromData(r.png, "PNG"))
+          r.preview = img.scaled(480, 320, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+      }
     }
-  }
-  if (m_preview.isNull() && !m_snapshot.original.isNull()) {
-    const QImage edited = Frame::applyEdits(m_snapshot.original, m_snapshot.edits);
-    const QImage composed = Frame::compose(edited, m_snapshot.options);
-    if (!composed.isNull()) {
-      m_preview = composed.scaled(480, 320, Qt::KeepAspectRatio,
+    if (r.preview.isNull() && !snap.original.isNull()) {
+      QString renderError;
+      const QImage edited =
+          Frame::applyEdits(snap.original, snap.edits, true, &renderError);
+      const QImage composed =
+          edited.isNull() ? QImage{} : Frame::compose(edited, snap.options);
+      if (composed.isNull()) {
+        r.error = renderError.isEmpty() ? "Could not preview screenshot."
+                                        : renderError;
+        return r;
+      }
+      r.preview = composed.scaled(480, 320, Qt::KeepAspectRatio,
                                   Qt::SmoothTransformation);
-      QBuffer buf(&m_pngBytes);
+      r.png.clear();
+      QBuffer buf(&r.png);
       buf.open(QIODevice::WriteOnly);
       QImageWriter writer(&buf, "png");
       writer.setCompression(6);
-      writer.write(composed);
+      if (!writer.write(composed))
+        r.png.clear();
     }
-  }
-  // Clipboard-only captures get a unique immutable runtime PNG so drag-out
-  // URIs never collide with a subsequent notification preview or copy.
-  if (!m_snapshot.saved && !m_pngBytes.isEmpty()) {
-    const QString unique = Studio::writeRuntimeCopyPng(m_pngBytes);
-    if (!unique.isEmpty())
-      m_snapshot.filePath = unique;
-  }
-  if (m_store && !m_preview.isNull()) {
-    m_store->put("quickcard", m_preview);
-    ++m_revision;
-  }
+    return r;
+  }));
 }
 
 bool QuickAccessController::ensureWindow(const QString &monitorName,
@@ -139,8 +221,8 @@ bool QuickAccessController::ensureWindow(const QString &monitorName,
     }
     auto *layer = LayerShellQt::Window::get(m_window);
     layer->setScope("omaframe-finish-card");
-    layer->setLayer(LayerShellQt::Window::LayerTop);
-    layer->setExclusiveZone(-1);
+    layer->setLayer(LayerShellQt::Window::LayerOverlay);
+    layer->setExclusiveZone(0);
     layer->setKeyboardInteractivity(
         LayerShellQt::Window::KeyboardInteractivityNone);
   }
@@ -167,14 +249,18 @@ bool QuickAccessController::ensureWindow(const QString &monitorName,
 bool QuickAccessController::show(const Studio::Snapshot &snapshot) {
   if (snapshot.original.isNull())
     return false;
+  cancelCopyProcess();
   stopSecretScan();
+  cleanupOwnedRuntimeFile();
   ++m_renderGeneration;
   m_snapshot = snapshot;
   m_busy = false;
+  m_scanning = false;
+  m_privacyPending = false;
   m_hovered = false;
   m_dragging = false;
+  m_draggedRuntimeFile = false;
   m_statusNote.clear();
-  loadCurrentPng();
 
   if (m_engine) {
     if (!ensureWindow(snapshot.monitor, snapshot.sourceArea))
@@ -183,6 +269,7 @@ bool QuickAccessController::show(const Studio::Snapshot &snapshot) {
   m_active = true;
   if (m_window)
     m_window->show();
+  loadInitialAsync();
   if (!m_snapshot.textRead)
     startSecretScan();
   updateTimer();
@@ -191,18 +278,29 @@ bool QuickAccessController::show(const Studio::Snapshot &snapshot) {
 }
 
 void QuickAccessController::dismiss() {
+  cancelCopyProcess();
   stopSecretScan();
   ++m_renderGeneration;
   m_dismissTimer.stop();
   const bool wasActive = m_active;
   m_active = false;
   m_busy = false;
+  m_scanning = false;
+  m_privacyPending = false;
   m_hovered = false;
   m_dragging = false;
   m_statusNote.clear();
   m_pngBytes.clear();
   m_preview = {};
   m_snapshot = {};
+  if (m_draggedRuntimeFile) {
+    // Keep the dragged runtime file under the bounded cache policy so
+    // deferred URI-only drop targets can still open it after card dismiss.
+    m_ownedRuntimeFile.clear();
+    m_draggedRuntimeFile = false;
+  } else {
+    cleanupOwnedRuntimeFile();
+  }
   if (m_window)
     m_window->hide();
   if (wasActive) {
@@ -220,7 +318,7 @@ void QuickAccessController::setHovered(bool hovered) {
 }
 
 void QuickAccessController::updateTimer() {
-  if (!m_active || m_hovered || m_dragging || m_busy) {
+  if (!m_active || m_hovered || m_dragging || m_busy || m_scanning) {
     m_dismissTimer.stop();
     return;
   }
@@ -233,8 +331,10 @@ void QuickAccessController::selectStyle(int style) {
   const int clamped = std::clamp(style, 0, int(Frame::styleNames().size()) - 1);
   if (clamped == m_snapshot.options.style)
     return;
-  m_snapshot.options.style = clamped;
-  renderAndApply(true);
+  Studio::Snapshot candidate = m_snapshot;
+  candidate.options.style = clamped;
+  const QString name = Frame::styleNames().at(clamped);
+  renderCandidate(candidate, true, false, QString("Updated to %1.").arg(name));
 }
 
 void QuickAccessController::cycleStyle(int delta) {
@@ -251,64 +351,200 @@ void QuickAccessController::hideSecrets() {
   const QVector<QRectF> open = uncoveredSecrets();
   if (open.isEmpty())
     return;
-  for (const QRectF &area : open) {
-    const QRectF inside = area.normalized().intersected(QRectF(0, 0, 1, 1));
-    m_snapshot.edits.append(
+  const int remaining = std::max(0, MarkDocument::MaxEdits - int(m_snapshot.edits.size()));
+  if (remaining == 0) {
+    m_statusNote = "Mark limit reached. Open Edit to redact manually.";
+    updateTimer();
+    emit changed();
+    return;
+  }
+  Studio::Snapshot candidate = m_snapshot;
+  const int added = std::min(int(open.size()), remaining);
+  for (int i = 0; i < added; ++i) {
+    const QRectF inside = open[i].normalized().intersected(QRectF(0, 0, 1, 1));
+    candidate.edits.append(
         Frame::Edit{"redact", inside.topLeft(), inside.bottomRight()});
   }
-  m_statusNote = open.size() == 1 ? "Hid 1 possible secret."
-                                  : QString("Hid %1 possible secrets.").arg(open.size());
-  renderAndApply(true);
+  const QString note =
+      added == 1
+          ? "Hid 1 possible secret. OCR can miss some; check before sharing."
+          : QString("Hid %1 possible secrets. OCR can miss some; check before sharing.")
+                .arg(added);
+  renderCandidate(candidate, true, true, note);
 }
 
-void QuickAccessController::renderAndApply(bool reCopy) {
+void QuickAccessController::commitPublished(const Studio::Snapshot &candidate,
+                                            const QByteArray &png,
+                                            const QImage &preview,
+                                            const QString &newFilePath,
+                                            bool isPrivacyUpdate,
+                                            const QString &successNote) {
+  const bool hadTextRead = m_snapshot.textRead;
+  const QVector<QRectF> latestSecrets = m_snapshot.secrets;
+  m_snapshot = candidate;
+  if (hadTextRead && !candidate.textRead) {
+    m_snapshot.textRead = true;
+    m_snapshot.secrets = latestSecrets;
+  }
+  m_snapshot.filePath = newFilePath;
+  m_pngBytes = png;
+  m_preview = preview;
+  m_busy = false;
+  m_privacyPending = false;
+  m_statusNote = successNote;
+  if (!m_snapshot.saved) {
+    if (!m_ownedRuntimeFile.isEmpty() && m_ownedRuntimeFile != newFilePath &&
+        (isPrivacyUpdate || !m_draggedRuntimeFile))
+      QFile::remove(m_ownedRuntimeFile);
+    m_ownedRuntimeFile = newFilePath;
+    m_draggedRuntimeFile = false;
+  }
+  if (isPrivacyUpdate)
+    Studio::purgeRuntimeCopyPngs(m_snapshot.saved ? QString() : newFilePath);
+  if (m_store && !m_preview.isNull()) {
+    m_store->put("quickcard", m_preview);
+    ++m_revision;
+  }
+  if (m_syncDraftHandler && !m_syncDraftHandler(m_snapshot)) {
+    if (isPrivacyUpdate)
+      m_statusNote = m_statusNote.isEmpty()
+                         ? "Redacted copy saved, but editable draft could not be updated."
+                         : m_statusNote + " Editable draft could not be updated.";
+  }
+  emit snapshotUpdated(m_snapshot);
+  updateTimer();
+  emit changed();
+}
+
+void QuickAccessController::renderCandidate(const Studio::Snapshot &candidate,
+                                            bool reCopy, bool isPrivacyUpdate,
+                                            const QString &successNote) {
+  cancelCopyProcess();
   m_busy = true;
+  if (isPrivacyUpdate)
+    m_privacyPending = true;
+  m_statusNote.clear();
   m_dismissTimer.stop();
   const int generation = ++m_renderGeneration;
   emit changed();
 
-  struct UpdateResult {
+  struct RenderResult {
     QImage preview;
     QByteArray png;
-    QString filePath;
     QString error;
   };
-  const Studio::Snapshot snap = m_snapshot;
-  auto *watcher = new QFutureWatcher<UpdateResult>(this);
-  connect(watcher, &QFutureWatcher<UpdateResult>::finished, this,
-          [this, watcher, generation] {
-            const UpdateResult r = watcher->result();
+  auto *watcher = new QFutureWatcher<RenderResult>(this);
+  connect(watcher, &QFutureWatcher<RenderResult>::finished, this,
+          [this, watcher, generation, candidate, reCopy, isPrivacyUpdate,
+           successNote] {
+            const RenderResult r = watcher->result();
             watcher->deleteLater();
+            // Generation guard runs BEFORE any clipboard or filesystem side
+            // effects so dismissed/superseded cards can never overwrite newer
+            // clipboard contents or files.
             if (generation != m_renderGeneration || !m_active)
               return;
-            m_busy = false;
-            if (!r.error.isEmpty()) {
-              m_statusNote = r.error;
-            } else {
-              m_pngBytes = r.png;
-              m_preview = r.preview;
-              if (!r.filePath.isEmpty())
-                m_snapshot.filePath = r.filePath;
-              if (m_store && !m_preview.isNull()) {
-                m_store->put("quickcard", m_preview);
-                ++m_revision;
+            auto fail = [this, isPrivacyUpdate](const QString &err) {
+              m_busy = false;
+              m_privacyPending = false;
+              m_statusNote = err;
+              if (isPrivacyUpdate) {
+                // Never allow dragging stale unredacted bytes or URI after a
+                // failed privacy update.
+                m_pngBytes.clear();
+                if (!m_snapshot.saved) {
+                  cleanupOwnedRuntimeFile();
+                  m_snapshot.filePath.clear();
+                }
               }
-              if (m_statusNote.isEmpty())
-                m_statusNote = QString("Updated to %1.").arg(styleName());
+              updateTimer();
+              emit changed();
+            };
+            if (!r.error.isEmpty() || r.png.isEmpty()) {
+              fail(r.error.isEmpty() ? "Could not render screenshot." : r.error);
+              return;
             }
-            updateTimer();
-            emit changed();
+            // Write the saved/runtime file ONLY after clipboard copy succeeds
+            // so a clipboard failure never leaves a half-committed file on disk.
+            auto writeAndCommit = [this, candidate, r, isPrivacyUpdate,
+                                   successNote, fail]() {
+              QString newPath;
+              if (candidate.saved && !candidate.filePath.isEmpty()) {
+                QString writeErr;
+                if (!writePngBytesAtomically(candidate.filePath, r.png, writeErr)) {
+                  fail(writeErr.isEmpty() ? "Could not update saved file." : writeErr);
+                  return;
+                }
+                newPath = candidate.filePath;
+              } else {
+                newPath = Studio::writeRuntimeCopyPng(r.png);
+                if (newPath.isEmpty()) {
+                  fail("Could not prepare screenshot file for drag-and-drop.");
+                  return;
+                }
+              }
+              commitPublished(candidate, r.png, r.preview, newPath,
+                              isPrivacyUpdate, successNote);
+            };
+            if (!reCopy) {
+              writeAndCommit();
+              return;
+            }
+            if (m_copyHandler) {
+              QString copyErr;
+              if (!m_copyHandler(r.png, copyErr)) {
+                fail(copyErr.isEmpty() ? "Could not update clipboard." : copyErr);
+                return;
+              }
+              writeAndCommit();
+              return;
+            }
+            auto *proc = new QProcess(this);
+            m_copyProcess = proc;
+            connect(proc, &QProcess::finished, this,
+                    [this, proc, generation, writeAndCommit, fail](
+                        int code, QProcess::ExitStatus status) {
+                      if (m_copyProcess == proc)
+                        m_copyProcess = nullptr;
+                      proc->deleteLater();
+                      if (generation != m_renderGeneration || !m_active)
+                        return;
+                      if (status != QProcess::NormalExit || code != 0) {
+                        fail("wl-copy could not update the clipboard.");
+                        return;
+                      }
+                      writeAndCommit();
+                    });
+            connect(proc, &QProcess::errorOccurred, this,
+                    [this, proc, generation, fail](QProcess::ProcessError err) {
+                      if (err != QProcess::FailedToStart)
+                        return;
+                      if (m_copyProcess == proc)
+                        m_copyProcess = nullptr;
+                      proc->deleteLater();
+                      if (generation != m_renderGeneration || !m_active)
+                        return;
+                      fail("Could not start wl-copy.");
+                    });
+            proc->start("wl-copy", {"--type", "image/png"});
+            proc->write(r.png);
+            proc->closeWriteChannel();
+            QTimer::singleShot(10000, proc, [proc] {
+              if (proc->state() != QProcess::NotRunning)
+                proc->kill();
+            });
           });
-  watcher->setFuture(QtConcurrent::run([snap, reCopy] {
-    UpdateResult r;
+  // Worker thread ONLY renders and encodes PNG bytes; no side effects here.
+  watcher->setFuture(QtConcurrent::run([candidate] {
+    RenderResult r;
     QString renderError;
     const QImage edited =
-        Frame::applyEdits(snap.original, snap.edits, true, &renderError);
+        Frame::applyEdits(candidate.original, candidate.edits, true, &renderError);
     if (edited.isNull()) {
       r.error = renderError.isEmpty() ? "Could not render screenshot." : renderError;
       return r;
     }
-    const QImage composed = Frame::compose(edited, snap.options);
+    const QImage composed = Frame::compose(edited, candidate.options);
     if (composed.isNull()) {
       r.error = "Could not compose screenshot.";
       return r;
@@ -321,24 +557,8 @@ void QuickAccessController::renderAndApply(bool reCopy) {
     writer.setCompression(6);
     if (!writer.write(composed)) {
       r.error = writer.errorString();
+      r.png.clear();
       return r;
-    }
-    if (reCopy) {
-      QString copyErr;
-      if (!copyPngBytes(r.png, copyErr)) {
-        r.error = copyErr;
-        return r;
-      }
-    }
-    if (snap.saved && !snap.filePath.isEmpty()) {
-      QString writeErr;
-      if (!writePng(snap.filePath, composed, writeErr)) {
-        r.error = writeErr;
-        return r;
-      }
-      r.filePath = snap.filePath;
-    } else {
-      r.filePath = Studio::writeRuntimeCopyPng(r.png);
     }
     return r;
   }));
@@ -348,6 +568,7 @@ void QuickAccessController::stopSecretScan() {
   if (m_scanCancel)
     m_scanCancel->store(true);
   m_scanCancel.reset();
+  m_scanning = false;
   ++m_scanGeneration;
 }
 
@@ -356,8 +577,18 @@ void QuickAccessController::startSecretScan() {
   static const bool installed = Ocr::available();
   if (!installed || m_snapshot.original.isNull())
     return;
+  m_scanning = true;
   m_scanCancel = std::make_shared<std::atomic_bool>(false);
   const int generation = m_scanGeneration;
+  const QRect crop =
+      Frame::cropPixels(m_snapshot.original.size(), m_snapshot.edits);
+  const QSize fullSize = m_snapshot.original.size();
+  const QImage scanImage =
+      crop.isEmpty() || crop == QRect(QPoint(), fullSize)
+          ? m_snapshot.original
+          : m_snapshot.original.copy(crop);
+  const QPoint cropOrigin =
+      crop.isEmpty() ? QPoint(0, 0) : crop.topLeft();
   auto *watcher = new QFutureWatcher<QVector<QRectF>>(this);
   connect(watcher, &QFutureWatcher<QVector<QRectF>>::finished, this,
           [this, watcher, generation] {
@@ -365,24 +596,27 @@ void QuickAccessController::startSecretScan() {
             watcher->deleteLater();
             if (generation != m_scanGeneration || !m_active)
               return;
+            m_scanning = false;
             m_snapshot.textRead = true;
             m_snapshot.secrets = found;
             updateTimer();
             emit changed();
           });
   watcher->setFuture(QtConcurrent::run(
-      [image = m_snapshot.original, cancel = m_scanCancel] {
+      [scanImage, cropOrigin, fullSize, cancel = m_scanCancel] {
         QVector<QRectF> secrets;
-        const auto words = Ocr::read(image, cancel.get());
-        if (!words)
+        const auto words = Ocr::read(scanImage, cancel.get());
+        if (!words || fullSize.isEmpty())
           return secrets;
-        const QSizeF size = image.size();
         for (const QRect &found : Ocr::findSecrets(*words)) {
           const double grow = 3 + found.height() * 0.15;
-          const QRectF area = QRectF(found).adjusted(-grow, -grow, grow, grow);
-          secrets << QRectF(area.x() / size.width(), area.y() / size.height(),
-                            area.width() / size.width(),
-                            area.height() / size.height())
+          const QRectF area =
+              QRectF(found.translated(cropOrigin))
+                  .adjusted(-grow, -grow, grow, grow);
+          secrets << QRectF(area.x() / fullSize.width(),
+                            area.y() / fullSize.height(),
+                            area.width() / fullSize.width(),
+                            area.height() / fullSize.height())
                          .intersected(QRectF(0, 0, 1, 1));
         }
         return secrets;
@@ -390,9 +624,19 @@ void QuickAccessController::startSecretScan() {
 }
 
 void QuickAccessController::edit() {
-  if (!m_active || m_busy)
+  if (!m_active || m_privacyPending)
     return;
   const Studio::Snapshot snap = m_snapshot;
+  if (m_editHandler) {
+    if (!m_editHandler(snap)) {
+      m_statusNote = "Could not open the editor right now.";
+      updateTimer();
+      emit changed();
+      return;
+    }
+    dismiss();
+    return;
+  }
   dismiss();
   emit editRequested(snap);
 }
@@ -403,6 +647,12 @@ void QuickAccessController::pin(bool withFinish) {
   const Studio::Snapshot snap = m_snapshot;
   dismiss();
   emit pinRequested(snap, withFinish);
+}
+
+void QuickAccessController::pinInteractive() {
+  const bool shift =
+      (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
+  pin(shift);
 }
 
 void QuickAccessController::trash() {
@@ -422,19 +672,21 @@ void QuickAccessController::trash() {
 }
 
 void QuickAccessController::startDrag(QQuickItem *sourceItem) {
-  if (!m_active || m_busy || m_dragging || !sourceItem)
+  if (!m_active || m_busy || m_privacyPending || m_dragging || !sourceItem)
     return;
-  if (m_pngBytes.isEmpty() && m_snapshot.filePath.isEmpty())
+  if (m_pngBytes.isEmpty())
     return;
   m_dragging = true;
   m_dismissTimer.stop();
   emit changed();
 
   auto *mime = new QMimeData;
-  if (!m_snapshot.filePath.isEmpty() && QFileInfo::exists(m_snapshot.filePath))
+  if (!m_snapshot.filePath.isEmpty() && QFileInfo::exists(m_snapshot.filePath)) {
     mime->setUrls({QUrl::fromLocalFile(m_snapshot.filePath)});
-  if (!m_pngBytes.isEmpty())
-    mime->setData("image/png", m_pngBytes);
+    if (!m_snapshot.saved && m_snapshot.filePath == m_ownedRuntimeFile)
+      m_draggedRuntimeFile = true;
+  }
+  mime->setData("image/png", m_pngBytes);
 
   auto *drag = new QDrag(sourceItem);
   drag->setMimeData(mime);

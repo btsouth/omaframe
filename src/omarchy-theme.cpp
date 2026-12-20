@@ -182,7 +182,8 @@ void OmarchyTheme::reload() {
                       accent_, onAccent_, urgent_, recording_, frame_, popupFrame_,
                       scrim_, selectedText_, separator_, controlFill_, hoverFill_,
                       pressedFill_, selectedFill_, controlBorder_, hoverBorder_,
-                      focusBorder_, radius_, wallpaperPath_);
+                      focusBorder_, radius_, wallpaperPath_, wallpaperMtime_,
+                      wallpaperSize_);
   };
   const auto old = snapshot();
   const QString themeDir = stateDir_ + QStringLiteral("/current/theme");
@@ -212,6 +213,8 @@ void OmarchyTheme::reload() {
   name_ = nameFile.open(QIODevice::ReadOnly) ? QString::fromUtf8(nameFile.readAll()).trimmed() : QString();
   const QFileInfo bgInfo(stateDir_ + QStringLiteral("/current/background"));
   wallpaperPath_ = bgInfo.isFile() ? bgInfo.canonicalFilePath() : QString();
+  wallpaperMtime_ = bgInfo.isFile() ? bgInfo.lastModified().toMSecsSinceEpoch() : 0;
+  wallpaperSize_ = bgInfo.isFile() ? bgInfo.size() : 0;
   const QString mode = colors.value(QStringLiteral("mode")).toLower();
   dark_ = mode == QLatin1String("light") ? false : mode == QLatin1String("dark") ? true : luminance(bg) < 0.5;
 

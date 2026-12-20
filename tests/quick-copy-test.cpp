@@ -1998,6 +1998,7 @@ private slots:
 
     QVERIFY(card.show(snap));
     QVERIFY(card.active());
+    QTRY_VERIFY_WITH_TIMEOUT(!card.busy(), 5000);
     QCOMPARE(card.style(), 2);
     QCOMPARE(card.secretCount(), 1);
 
@@ -2008,6 +2009,69 @@ private slots:
     QCOMPARE(editSpy.count(), 1);
     QCOMPARE(dismissSpy.count(), 1);
     QVERIFY(!card.active());
+  }
+  void finishCardFailedHideSecretsDoesNotCommitOrLeaveDrag() {
+    ImageStore store;
+    QuickAccessController card(&store);
+    card.setCopyHandler([](const QByteArray &, QString &err) {
+      err = "simulated clipboard failure";
+      return false;
+    });
+    Studio::Snapshot snap;
+    snap.original = captureImage();
+    snap.options = {0, 0.05, 0};
+    snap.name = "SecretShot";
+    snap.saved = false;
+    snap.textRead = true;
+    snap.secrets = {QRectF(0.1, 0.1, 0.3, 0.1)};
+    QVERIFY(card.show(snap));
+    QTRY_VERIFY_WITH_TIMEOUT(!card.busy(), 5000);
+    QCOMPARE(card.secretCount(), 1);
+    QVERIFY(!card.filePath().isEmpty());
+    const QString initialPath = card.filePath();
+    QVERIFY(QFileInfo::exists(initialPath));
+
+    card.hideSecrets();
+    QTRY_VERIFY_WITH_TIMEOUT(!card.busy(), 5000);
+    // Edits must NOT have committed on failure, so secretCount stays 1 and the
+    // stale unredacted runtime PNG is invalidated.
+    QCOMPARE(card.secretCount(), 1);
+    QVERIFY(card.filePath().isEmpty());
+    QVERIFY(!QFileInfo::exists(initialPath));
+    QVERIFY(card.statusNote().contains("simulated clipboard failure"));
+    card.dismiss();
+  }
+  void finishCardDismissedWorkerNeverPublishesClipboard() {
+    ImageStore store;
+    QuickAccessController card(&store);
+    int copyCalls = 0;
+    card.setCopyHandler([&](const QByteArray &, QString &) {
+      ++copyCalls;
+      return true;
+    });
+    Studio::Snapshot snap;
+    snap.original = QImage(1600, 1000, QImage::Format_ARGB32_Premultiplied);
+    snap.original.fill(QColor("#1e293b"));
+    snap.options = {0, 0.05, 0};
+    snap.name = "DismissRace";
+    snap.saved = false;
+    snap.textRead = true;
+    QVERIFY(card.show(snap));
+    QTRY_VERIFY_WITH_TIMEOUT(!card.busy(), 5000);
+    card.selectStyle(2);
+    // Dismiss immediately while background render is in flight.
+    card.dismiss();
+    QTest::qWait(400);
+    QCOMPARE(copyCalls, 0);
+  }
+  void legacyFinishSettingsMigrateAwayFromDesktopAndEmber() {
+    QSettings s;
+    s.setValue("style", 6);
+    s.remove("styleVersion");
+    ImageStore store;
+    Studio studio(&store, false);
+    QCOMPARE(studio.style(), 1);
+    QCOMPARE(QSettings().value("styleVersion").toInt(), 2);
   }
 };
 

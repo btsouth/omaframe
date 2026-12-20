@@ -123,4 +123,6 @@ private:
       controlBorder_, hoverBorder_, focusBorder_;
   int radius_ = 0;
   QString wallpaperPath_;
+  qint64 wallpaperMtime_ = 0;
+  qint64 wallpaperSize_ = 0;
 };

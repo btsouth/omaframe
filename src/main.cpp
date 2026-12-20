@@ -130,6 +130,18 @@ int main(int argc, char **argv) {
         QSettings().value("screenshot/delaySeconds", 3).toInt();
     delaySeconds = remembered == 5 || remembered == 10 ? remembered : 3;
   }
+  if (parser.isSet("clipboard")) {
+    if (!parser.positionalArguments().isEmpty() || parser.isSet("studio") ||
+        parser.isSet("history") || parser.isSet("screen") ||
+        parser.isSet("repeat") || parser.isSet("scroll") ||
+        parser.isSet("record") || parser.isSet("delay") ||
+        parser.isSet("delayed-capture") || parser.isSet("stop-recording") ||
+        parser.isSet("pause-recording") || parser.isSet("resume-recording") ||
+        parser.isSet("toggle-recording-pause")) {
+      fprintf(stderr, "The --clipboard option cannot be combined with other capture or mode options.\n");
+      return 1;
+    }
+  }
   const bool captureStartup =
       parser.positionalArguments().isEmpty() && !parser.isSet("studio") &&
       !parser.isSet("history") && !parser.isSet("clipboard");
@@ -576,9 +588,9 @@ int main(int argc, char **argv) {
       showStudioWindow();
       return;
     }
-    if (pins.count() || pendingNotices) {
-      // Stay for the pins or a notification that can still be clicked,
-      // ready for the next shortcut like a fresh start.
+    if (pins.count() || pendingNotices || quickCard.active()) {
+      // Stay for the pins, Finish Card, or a notification that can still be
+      // clicked, ready for the next shortcut like a fresh start.
       studio.leaveQuickMode();
       studio.closeImage();
       return;
@@ -844,7 +856,7 @@ int main(int argc, char **argv) {
     const bool returning = studio.takeReturnToStudio();
     studio.leaveQuickMode();
     const bool quitting = !returning && pendingReview.isEmpty() && !recorder.active() &&
-                          !pins.count() && !pendingNotices;
+                          !pins.count() && !pendingNotices && !quickCard.active();
     const auto request = studio.beginDelayCleanup();
     dismissal.cancel([&, quitting, request](bool restored) {
       studio.finishDelayCleanup(request, restored);
@@ -899,28 +911,37 @@ int main(int argc, char **argv) {
       });
       if (!open && !pins.count() && !quickCard.active() && !pendingNotices &&
           !studio.quickMode() && !studio.busy() && !studio.delayedCapture() &&
-          !video.busy() && !recorder.active() && pendingReview.isEmpty())
+          !studio.pinningSnapshot() && !video.busy() && !recorder.active() &&
+          pendingReview.isEmpty())
         QCoreApplication::quit();
     });
   };
   QObject::connect(&quickCard, &QuickAccessController::dismissed, &app, quitIfIdle);
-  QObject::connect(&quickCard, &QuickAccessController::editRequested, &app,
-                   [&](const Studio::Snapshot &snap) {
-                     if (!studio.reopen(snap))
+  quickCard.setEditHandler([&](const Studio::Snapshot &snap) {
+    return studio.reopen(snap);
+  });
+  QObject::connect(&studio, &Studio::snapshotPinFinished, &app,
+                   [&](bool ok) {
+                     if (!ok)
                        quitIfIdle();
                    });
   QObject::connect(&quickCard, &QuickAccessController::pinRequested, &app,
                    [&](const Studio::Snapshot &snap, bool withFinish) {
-                     QImage edited = Frame::applyEdits(snap.original, snap.edits);
-                     if (!edited.isNull()) {
-                       const QImage img =
-                           withFinish ? Frame::compose(edited, snap.options) : edited;
-                       pins.add(img.convertToFormat(QImage::Format_ARGB32_Premultiplied),
-                                snap.sourceMonitor.isEmpty() ? snap.monitor : snap.sourceMonitor,
-                                snap.sourceArea);
-                     }
-                     quitIfIdle();
+                     studio.pinSnapshot(snap, withFinish);
                    });
+  quickCard.setSyncDraftHandler([&](const Studio::Snapshot &snap) {
+    const bool ok = studio.syncSnapshotDraft(snap);
+    if (ok)
+      history.refresh();
+    return ok;
+  });
+  QObject::connect(&studio, &Studio::sourceChanged, &app, [&] {
+    if (studio.hasImage()) {
+      quickRecordingReview = false;
+      if (quickCard.active())
+        quickCard.dismiss();
+    }
+  });
   // A finished screenshot's notification opens it in the editor again when
   // clicked, as it was: its marks and finish still editable, not the flat
   // PNG. Omaframe waits for that while the notification is up, at most a
@@ -1065,17 +1086,22 @@ int main(int argc, char **argv) {
                    [&](const QString &cmd, const QUrl &path, int seconds,
                        const QString &chooser) {
                      if (window && !(cmd == "capture" && seconds > 0)) {
-                       if (cmd != "open") window->setProperty("historyMode", false);
-                       // Keep the current editor alive while an open is
-                       // checked. A failed open must retain its edit state.
-                       if (cmd != "open" && cmd != "review" &&
-                           cmd != "video-draft")
+                       if (cmd != "open" && cmd != "clipboard")
+                         window->setProperty("historyMode", false);
+                       // Keep the current editor alive while an open or
+                       // clipboard read is checked. A failed load must retain
+                       // its edit state.
+                       if (cmd != "open" && cmd != "clipboard" &&
+                           cmd != "review" && cmd != "video-draft")
                          window->setProperty("videoMode", false);
-                       window->setProperty("recordingReview", false);
+                       if (cmd != "open" && cmd != "clipboard")
+                         window->setProperty("recordingReview", false);
                      }
-                     if (!(cmd == "capture" && seconds > 0))
+                     if (!(cmd == "capture" && seconds > 0) &&
+                         cmd != "open" && cmd != "clipboard")
                        quickRecordingReview = false;
-                     if (cmd == "quit" && (pins.count() || pendingNotices)) {
+                     if (cmd == "quit" &&
+                         (pins.count() || pendingNotices || quickCard.active())) {
                        // Closing the window leaves the pins on screen, and a
                        // screenshot notification clickable.
                        studio.closeImage();
