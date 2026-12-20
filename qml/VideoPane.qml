@@ -202,7 +202,7 @@ Item {
         return head >= start && (head < end || end >= video.duration);
     }
     function markName(type) {
-        return ({ redact: "Redaction", blur: "Blur", arrow: "Arrow", box: "Box", text: "Label", step: "Step" })[type] || "Mark";
+        return ({ redact: "Redaction", blur: "Blur", arrow: "Arrow", box: "Box", text: "Label", step: "Step", spotlight: "Spotlight", zoom: "Zoom" })[type] || "Mark";
     }
     function useTool(key) {
         if (!editable)
@@ -511,6 +511,8 @@ Item {
     Shortcut { sequence: "Escape"; enabled: (pane.keys || markCanvas.dragging || markLane.dragging) && (pane.barMode !== "none" || markCanvas.dragging || markLane.dragging); onActivated: pane.stepBack() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: pane.keys && (pane.hasSelection || pane.markSelected); onActivated: pane.deleteSelected() }
     Shortcut { sequence: "C"; enabled: pane.keys; onActivated: pane.useTool("crop") }
+    Shortcut { sequence: "Z"; enabled: pane.keys; onActivated: pane.useTool("zoom") }
+    Shortcut { sequence: "S"; enabled: pane.keys; onActivated: pane.useTool("spotlight") }
     Shortcut { sequence: "G"; enabled: pane.keys; onActivated: pane.useTool("blur") }
     Shortcut { sequence: "R"; enabled: pane.keys; onActivated: pane.useTool("redact") }
     Shortcut { sequence: "A"; enabled: pane.keys; onActivated: pane.useTool("arrow") }
@@ -878,13 +880,23 @@ Item {
                     y: stage.showFrame ? video.framedCardRect.y * canvasBox.height : 0
                     width: stage.showFrame ? video.framedCardRect.width * canvasBox.width : canvasBox.width
                     height: stage.showFrame ? video.framedCardRect.height * canvasBox.height : canvasBox.height
+                    readonly property bool editingZoom: pane.tool === "crop" || pane.tool === "zoom" || (pane.markSelected && pane.selectedMark.type === "zoom")
+                    readonly property rect zoomRect: {
+                        void(video.marks.annotations);
+                        void(video.cropBounds);
+                        return editingZoom ? Qt.rect(0, 0, 1, 1) : video.zoomViewportAt(pane.head);
+                    }
+                    readonly property real effCropX: stage.crop.x + zoomRect.x * stage.crop.width
+                    readonly property real effCropY: stage.crop.y + zoomRect.y * stage.crop.height
+                    readonly property real effCropW: Math.max(0.0001, zoomRect.width * stage.crop.width)
+                    readonly property real effCropH: Math.max(0.0001, zoomRect.height * stage.crop.height)
                     clip: true
                     VideoOutput {
                         id: output
-                        x: -stage.crop.x * width
-                        y: -stage.crop.y * height
-                        width: viewport.width / stage.crop.width
-                        height: viewport.height / stage.crop.height
+                        x: -viewport.effCropX * width
+                        y: -viewport.effCropY * height
+                        width: viewport.width / viewport.effCropW
+                        height: viewport.height / viewport.effCropH
                         fillMode: VideoOutput.Stretch
                     }
                 }
@@ -933,6 +945,13 @@ Item {
                             visible: preview.modelData.type === "redact"
                             color: "#151a20"
                         }
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: preview.modelData.type === "zoom" && viewport.editingZoom
+                            color: theme.alpha(theme.accent, 0.12)
+                            border.width: 2
+                            border.color: theme.accent
+                        }
                         Loader {
                             anchors.fill: parent
                             active: preview.modelData.type === "blur" && preview.visible
@@ -978,7 +997,10 @@ Item {
                     id: markCanvas
                     objectName: "videoMarkCanvas"
                     parent: viewport
-                    anchors.fill: parent
+                    x: -viewport.zoomRect.x * width
+                    y: -viewport.zoomRect.y * height
+                    width: viewport.width / Math.max(0.0001, viewport.zoomRect.width)
+                    height: viewport.height / Math.max(0.0001, viewport.zoomRect.height)
                     visible: pane.editable && !pane.playing
                     doc: video.marks
                     tool: pane.tool
@@ -1288,6 +1310,18 @@ Item {
                 implicitHeight: 36; enabled: pane.editable
                 hint: "Drag a rectangle to keep that part of the video · C"
                 onClicked: pane.tool === "crop" ? pane.tool = "select" : pane.useTool("crop")
+            }
+            StudioButton {
+                text: "Zoom"; glyph: "spark"; selected: pane.tool === "zoom"; quiet: !selected
+                implicitHeight: 36; enabled: pane.editable
+                hint: "Drag a focus area to smoothly zoom in and out · Z · I/O sets timing"
+                onClicked: pane.tool === "zoom" ? pane.tool = "select" : pane.useTool("zoom")
+            }
+            StudioButton {
+                text: "Spotlight"; glyph: "box"; selected: pane.tool === "spotlight"; quiet: !selected
+                implicitHeight: 36; enabled: pane.editable
+                hint: "Drag an area to keep bright while dimming the rest · S"
+                onClicked: pane.tool === "spotlight" ? pane.tool = "select" : pane.useTool("spotlight")
             }
             StudioButton {
                 visible: video.marks.hasCrop
@@ -1840,7 +1874,7 @@ Item {
                         height: markLane.height
                         radius: theme.radius > 0 ? height / 2 : 0
                         z: chosen ? 1 : 0
-                        color: chosen ? theme.accent : theme.alpha(theme.text, 0.22)
+                        color: chosen ? theme.accent : modelData.type === "zoom" ? theme.alpha(theme.accent, 0.45) : theme.alpha(theme.text, 0.22)
                         border.width: 1
                         border.color: chosen ? theme.accent : theme.alpha(theme.background, 0.8)
                         Accessible.role: Accessible.Button

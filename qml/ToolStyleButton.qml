@@ -7,10 +7,10 @@ StudioButton {
     id: control
     property var doc
     property string kind: "text"
-    readonly property var names: ({text: "Label", arrow: "Arrow", line: "Line", box: "Box", ellipse: "Oval", pen: "Pen", highlight: "Highlight", step: "Step", blur: "Blur"})
+    readonly property var names: ({text: "Label", arrow: "Arrow", line: "Line", box: "Box", ellipse: "Oval", pen: "Pen", highlight: "Highlight", spotlight: "Spotlight", step: "Step", blur: "Blur"})
     readonly property bool supported: names[kind] !== undefined
     readonly property string toolName: names[kind] || "Tool"
-    readonly property var plurals: ({text: "labels", arrow: "arrows", line: "lines", box: "boxes", ellipse: "ovals", pen: "strokes", highlight: "highlights", step: "steps", blur: "blur areas"})
+    readonly property var plurals: ({text: "labels", arrow: "arrows", line: "lines", box: "boxes", ellipse: "ovals", pen: "strokes", highlight: "highlights", spotlight: "spotlights", step: "steps", blur: "blur areas"})
     readonly property bool opened: editor.opened
     readonly property bool label: kind === "text"
     readonly property bool shape: kind === "box" || kind === "ellipse"
@@ -121,7 +121,7 @@ StudioButton {
                     }
                     ColorChoice {
                         id: inkChoice
-                        visible: control.kind !== "blur"
+                        visible: control.kind !== "blur" && control.kind !== "spotlight"
                         Layout.fillWidth: true
                         title: control.label ? "Text color" : control.shape ? "Border color" : control.kind === "step" ? "Circle color" : "Color"
                         value: control.style.color || "#e75439"
@@ -140,9 +140,28 @@ StudioButton {
                             currentIndex: control.style.arrowHead === "filled" ? 1 : 0
                             onActivated: index => control.apply({arrowHead: index ? "filled" : "open"})
                         }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; text: "Curve"; color: theme.text; font.family: theme.fontFamily; font.pixelSize: 12 }
+                            Text { text: Math.abs(curveSlider.value) < 0.02 ? "Straight" : (curveSlider.value > 0 ? "+" : "") + Math.round(curveSlider.value * 100) + "%"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12 }
+                        }
+                        ThemedSlider {
+                            id: curveSlider
+                            Layout.fillWidth: true
+                            Accessible.name: "Arrow curve"
+                            from: -0.5; to: 0.5; stepSize: 0.05
+                            value: control.style.curve || 0
+                            onCommitted: value => control.apply({curve: Math.abs(value) < 0.02 ? 0 : value})
+                        }
+                        RecordToggle {
+                            Layout.fillWidth: true
+                            text: "Double-headed"
+                            checked: control.style.doubleHead || false
+                            onToggled: control.apply({doubleHead: checked})
+                        }
                     }
                     ColumnLayout {
-                        visible: !control.label && control.kind !== "highlight"
+                        visible: !control.label && control.kind !== "highlight" && control.kind !== "spotlight"
                         Layout.fillWidth: true
                         spacing: 4
                         RowLayout {
@@ -192,12 +211,12 @@ StudioButton {
                         onCustomChanged: if (custom) { inkChoice.custom = false; fillChoice.custom = false; }
                     }
                     ColumnLayout {
-                        visible: control.hasFill || control.kind === "highlight"
+                        visible: control.hasFill || control.kind === "highlight" || control.kind === "spotlight"
                         Layout.fillWidth: true
                         spacing: 4
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { Layout.fillWidth: true; text: control.label ? "Box opacity" : control.shape ? "Fill opacity" : "Opacity"; color: theme.text; font.family: theme.fontFamily; font.pixelSize: 12 }
+                            Text { Layout.fillWidth: true; text: control.label ? "Box opacity" : control.shape ? "Fill opacity" : control.kind === "spotlight" ? "Dim strength" : "Opacity"; color: theme.text; font.family: theme.fontFamily; font.pixelSize: 12 }
                             Text { text: Math.round(opacitySlider.value) + "%"; color: theme.muted; font.family: theme.fontFamily; font.pixelSize: 12 }
                         }
                         ThemedSlider {

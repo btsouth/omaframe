@@ -53,7 +53,7 @@ bool hidesVideo(const Frame::Edit &edit) {
   return edit.type == "blur" || edit.type == "redact";
 }
 bool pointsInVideo(const Frame::Edit &edit) {
-  return !hidesVideo(edit) && edit.type != "crop";
+  return !hidesVideo(edit) && edit.type != "crop" && edit.type != "zoom";
 }
 
 QImage renderVideoMark(const QVector<Frame::Edit> &edits, int index, QSize size,
@@ -71,7 +71,12 @@ QImage renderVideoMark(const QVector<Frame::Edit> &edits, int index, QSize size,
   clear.fill(Qt::transparent);
   const QImage drawn = Frame::applyEdits(clear, {edit}, false);
   // Look for drawn pixels near the mark only: arrow heads, outlines and
-  // label boxes reach a little past its points, never far.
+  // label boxes reach a little past its points, never far. Spotlights dim the
+  // entire frame around their cutout.
+  if (edit.type == "spotlight") {
+    *area = drawn.rect();
+    return drawn;
+  }
   const QRectF bounds = Frame::annotationBounds(edit, clear);
   const int margin = std::max(size.width(), size.height()) / 20 + 16;
   const QRect search =
@@ -412,6 +417,7 @@ void Video::open(const QUrl &url) {
   emit changed();
   struct Result {
     double duration = 0;
+    double frameRate = 60.0;
     QString dimensions, error;
     QSize frameSize;
     int audioTracks = 0;
@@ -435,6 +441,7 @@ void Video::open(const QUrl &url) {
             m_sourceModified = sourceInfo.lastModified().toMSecsSinceEpoch();
             m_name = QFileInfo(url.toLocalFile()).fileName();
             m_duration = r.duration;
+            m_frameRate = r.frameRate;
             m_dimensions = r.dimensions;
             m_frameSize = r.frameSize;
             // The marks only need the frame's size, for placing labels.
@@ -513,6 +520,20 @@ void Video::open(const QUrl &url) {
                            .arg(r.frameSize.width())
                            .arg(r.frameSize.height());
         r.duration = stream.value("duration").toString().toDouble();
+        auto parseRate = [](const QString &rate) -> double {
+          const auto parts = rate.split('/');
+          if (parts.size() == 2) {
+            const double num = parts[0].toDouble(), den = parts[1].toDouble();
+            if (num > 0 && den > 0)
+              return num / den;
+          }
+          return rate.toDouble();
+        };
+        double fps = parseRate(stream.value("avg_frame_rate").toString());
+        if (!std::isfinite(fps) || fps < 1.0 || fps > 240.0)
+          fps = parseRate(stream.value("r_frame_rate").toString());
+        if (std::isfinite(fps) && fps >= 1.0 && fps <= 240.0)
+          r.frameRate = fps;
       }
     }
     const double formatDuration =
@@ -656,7 +677,8 @@ static QByteArray markLook(const QVector<Frame::Edit> &edits, int index,
   out << size << edit.type << edit.from << edit.to << edit.text << edit.color
       << edit.size << edit.textStyle << edit.textAlign << edit.background
       << edit.backgroundOpacity << edit.points << number << edit.textBox
-      << edit.outline << edit.arrowHead << edit.filled << edit.opacity << edit.numberColor;
+      << edit.outline << edit.arrowHead << edit.curve << edit.doubleHead
+      << edit.filled << edit.opacity << edit.numberColor;
   return key;
 }
 void Video::renderOverlays() {
@@ -761,7 +783,120 @@ QImage renderCameraBorder(QSize size, const QString &shape) {
   }
   return img;
 }
+
+struct ZoomSpec {
+  double start = 0;
+  double end = 0;
+  double ramp = 0.35;
+  double scale = 1.0;
+  double cx = 0.5;
+  double cy = 0.5;
+};
+
+double smoothstep(double u) {
+  u = std::clamp(u, 0.0, 1.0);
+  return u * u * (3.0 - 2.0 * u);
+}
+
+QVector<ZoomSpec> collectZoomSpecs(const QVector<Frame::Edit> &edits,
+                                   const QRectF &crop, double duration) {
+  QVector<ZoomSpec> specs;
+  const double cw = std::max(1e-6, crop.width());
+  const double ch = std::max(1e-6, crop.height());
+  for (const Frame::Edit &e : edits) {
+    if (e.type != "zoom")
+      continue;
+    const double end = e.end < 0 ? duration : std::min(duration, e.end);
+    if (end - e.start < 0.099)
+      continue;
+    const QRectF src = QRectF(e.from, e.to).normalized();
+    const double x1 = std::clamp((src.left() - crop.x()) / cw, 0.0, 1.0);
+    const double y1 = std::clamp((src.top() - crop.y()) / ch, 0.0, 1.0);
+    const double x2 = std::clamp((src.right() - crop.x()) / cw, 0.0, 1.0);
+    const double y2 = std::clamp((src.bottom() - crop.y()) / ch, 0.0, 1.0);
+    const double w = std::max(0.05, x2 - x1);
+    const double h = std::max(0.05, y2 - y1);
+    const double scale = std::clamp(std::min(1.0 / w, 1.0 / h), 1.25, 4.0);
+    const double ramp = std::min(0.35, (end - e.start) * 0.3);
+    specs.append({e.start, end, ramp, scale,
+                  std::clamp((x1 + x2) * 0.5, 0.0, 1.0),
+                  std::clamp((y1 + y2) * 0.5, 0.0, 1.0)});
+  }
+  return specs;
+}
+
+QString zoomWeightExpr(const ZoomSpec &z) {
+  const QString s = QString::number(z.start, 'f', 3);
+  const QString e = QString::number(z.end, 'f', 3);
+  const QString r = QString::number(std::max(0.02, z.ramp), 'f', 3);
+  const QString sPlus = QString::number(z.start + std::max(0.02, z.ramp), 'f', 3);
+  const QString eMinus = QString::number(z.end - std::max(0.02, z.ramp), 'f', 3);
+  const QString uIn = QString("((it-%1)/%2)").arg(s, r);
+  const QString uOut = QString("((%1-it)/%2)").arg(e, r);
+  const QString easeIn = QString("(%1*%1*(3-2*%1))").arg(uIn);
+  const QString easeOut = QString("(%1*%1*(3-2*%1))").arg(uOut);
+  return QString("if(between(it,%1,%2),if(lt(it,%3),%4,if(gt(it,%5),%6,1)),0)")
+      .arg(s, e, sPlus, easeIn, eMinus, easeOut);
+}
+
+QString buildZoompanFilter(const QVector<ZoomSpec> &specs, QSize outSize,
+                           double fps) {
+  if (specs.isEmpty() || outSize.isEmpty())
+    return {};
+  QString zExpr = "1";
+  QString cxExpr = "0.5";
+  QString cyExpr = "0.5";
+  // Fold in order so later zoom regions take priority when intervals overlap.
+  for (const ZoomSpec &z : specs) {
+    const QString s = QString::number(z.start, 'f', 3);
+    const QString e = QString::number(z.end, 'f', 3);
+    const QString w = zoomWeightExpr(z);
+    const QString zLocal =
+        QString("1+(%1-1)*(%2)").arg(QString::number(z.scale, 'f', 4), w);
+    zExpr = QString("if(between(it,%1,%2),%3,%4)").arg(s, e, zLocal, zExpr);
+    cxExpr = QString("if(between(it,%1,%2),%3,%4)")
+                 .arg(s, e, QString::number(z.cx, 'f', 5), cxExpr);
+    cyExpr = QString("if(between(it,%1,%2),%3,%4)")
+                 .arg(s, e, QString::number(z.cy, 'f', 5), cyExpr);
+  }
+  const QString xExpr =
+      QString("clip((%1)*iw-iw/zoom/2,0,iw-iw/zoom)").arg(cxExpr);
+  const QString yExpr =
+      QString("clip((%1)*ih-ih/zoom/2,0,ih-ih/zoom)").arg(cyExpr);
+  return QString("fps=%4,zoompan=z='%1':x='%2':y='%3':d=1:fps=%4:s=%5x%6")
+      .arg(zExpr, xExpr, yExpr, QString::number(fps, 'f', 3))
+      .arg(outSize.width())
+      .arg(outSize.height());
+}
 } // namespace
+
+QRectF Video::zoomViewportAt(double atSeconds) const {
+  const QVector<ZoomSpec> specs =
+      collectZoomSpecs(m_marks.edits(), cropBounds(), m_duration);
+  if (specs.isEmpty())
+    return {0, 0, 1, 1};
+  double z = 1.0, cx = 0.5, cy = 0.5;
+  for (const ZoomSpec &spec : specs) {
+    if (atSeconds < spec.start || atSeconds > spec.end)
+      continue;
+    double w = 1.0;
+    const double r = std::max(0.02, spec.ramp);
+    if (atSeconds < spec.start + r)
+      w = smoothstep((atSeconds - spec.start) / r);
+    else if (atSeconds > spec.end - r)
+      w = smoothstep((spec.end - atSeconds) / r);
+    z = 1.0 + (spec.scale - 1.0) * w;
+    cx = spec.cx;
+    cy = spec.cy;
+  }
+  if (z <= 1.0001)
+    return {0, 0, 1, 1};
+  const double vw = 1.0 / z;
+  const double vh = 1.0 / z;
+  const double vx = std::clamp(cx - vw * 0.5, 0.0, 1.0 - vw);
+  const double vy = std::clamp(cy - vh * 0.5, 0.0, 1.0 - vh);
+  return {vx, vy, vw, vh};
+}
 
 Frame::Options Video::frameOptions() const {
   return {frameActive() ? m_frameStyle : 8, m_framePadding, m_frameAspect};
@@ -1107,7 +1242,11 @@ void Video::exportEditedAs(double start, double end, bool mute,
   const bool resized = !framed && !layout.canvasSize.isEmpty() &&
                        layout.canvasSize != outputSize();
   const bool sizeTargeted = !gif && m_targetSizeMb > 0;
-  const bool composed = m_marks.hasCrop() || cameraVisible || framed || resized;
+  const QVector<ZoomSpec> zoomSpecs =
+      collectZoomSpecs(marks, cropBounds(), m_duration);
+  const bool zoomed = !zoomSpecs.isEmpty();
+  const bool composed =
+      m_marks.hasCrop() || cameraVisible || framed || resized || zoomed;
   const bool streamCopy = !gif && !marked && !composed && !sizeTargeted &&
                           kept.size() == 1 && m_copyCompatible &&
                           start <= 0.001;
@@ -1226,6 +1365,17 @@ void Video::exportEditedAs(double start, double end, bool mute,
                      .arg(crop.y());
       base = "[cropped]";
     }
+    if (zoomed) {
+      const QSize zoomOut =
+          framed ? QSize(std::max(2, std::min(canvasSize.width(),
+                                              qRound(layout.cardRect.width()))),
+                         std::max(2, std::min(canvasSize.height(),
+                                              qRound(layout.cardRect.height()))))
+                 : (resized ? canvasSize : outputSize());
+      filters << QString("%1%2[zoomed]")
+                     .arg(base, buildZoompanFilter(zoomSpecs, zoomOut, m_frameRate));
+      base = "[zoomed]";
+    }
     if (framed && frameOverlayInput >= 0) {
       const int cardW =
           std::max(2, std::min(canvasSize.width(), qRound(layout.cardRect.width())));
@@ -1248,7 +1398,7 @@ void Video::exportEditedAs(double start, double end, bool mute,
                          "repeatlast=1[framed]")
                      .arg(frameOverlayInput);
       base = "[framed]";
-    } else if (resized) {
+    } else if (resized && !zoomed) {
       filters << QString("%1scale=%2:%3:flags=lanczos[scaled]")
                      .arg(base)
                      .arg(canvasSize.width())

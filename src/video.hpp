@@ -148,6 +148,9 @@ public:
   bool hasOmacut() const;
   /** Extracts the frame at `seconds`, applies active marks & crop, and emits
    *  frameGrabbed() for opening in the screenshot editor. */
+  /** Returns the normalized visible viewport (0..1 in cropped video space)
+   *  at `seconds`, smoothly interpolating any Zoom Region marks. */
+  Q_INVOKABLE QRectF zoomViewportAt(double seconds) const;
   Q_INVOKABLE void grabFrame(double seconds);
   /** Launches Omacut on the exported clip (or source recording). */
   Q_INVOKABLE bool openInOmacut();
@@ -268,7 +271,7 @@ private:
   QString m_name, m_dimensions, m_status = "Open a recording to get started.",
                                 m_directory, m_saved, m_temporary, m_final,
                                 m_error;
-  double m_duration = 0, m_progress = 0, m_exportDuration = 0;
+  double m_duration = 0, m_frameRate = 60.0, m_progress = 0, m_exportDuration = 0;
   bool m_busy = false, m_cancelled = false, m_exporting = false;
   bool m_copyCompatible = false;
   bool m_muteExport = false;

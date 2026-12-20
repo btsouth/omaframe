@@ -32,13 +32,14 @@ inline QJsonObject editToJson(const Frame::Edit &edit) {
           {"textBoxWidth", edit.textBox.width()},
           {"textBoxHeight", edit.textBox.height()},
           {"outline", edit.outline}, {"arrowHead", edit.arrowHead},
+          {"curve", edit.curve}, {"doubleHead", edit.doubleHead},
           {"filled", edit.filled}, {"opacity", edit.opacity},
           {"numberColor", edit.numberColor.name(QColor::HexArgb)}};
 }
 inline std::optional<Frame::Edit> editFromJson(const QJsonObject &item) {
   const QString type = item.value("type").toString();
   if (!QStringList{"crop", "arrow", "line", "box", "ellipse", "highlight",
-                   "redact", "blur", "pen", "step", "text"}
+                   "spotlight", "zoom", "redact", "blur", "pen", "step", "text"}
            .contains(type))
     return std::nullopt;
   const double x1 = item.value("x1").toDouble(),
@@ -72,6 +73,8 @@ inline std::optional<Frame::Edit> editFromJson(const QJsonObject &item) {
   edit.outline = item.value("outline").toBool(false);
   edit.filled = item.value("filled").toBool(false);
   edit.arrowHead = item.value("arrowHead").toString("open");
+  edit.curve = std::clamp(item.value("curve").toDouble(0.0), -0.6, 0.6);
+  edit.doubleHead = item.value("doubleHead").toBool(false);
   edit.opacity = item.value("opacity").toDouble(95. / 255.);
   edit.numberColor = QColor(item.value("numberColor").toString("#ffffff"));
   if (!QStringList{"open", "filled"}.contains(edit.arrowHead) ||
