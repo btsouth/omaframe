@@ -23,26 +23,9 @@ Window {
         border.width: 2
         border.color: quickCard.secretCount > 0 ? theme.urgent : theme.popupFrame
 
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            property int pendingDelta: 0
-            onWheel: function(event) {
-                // Require Shift so stray page scrolling underneath the corner
-                // card never rewrites the clipboard or saved screenshot.
-                if (!(event.modifiers & Qt.ShiftModifier) || event.angleDelta.y === 0) {
-                    pendingDelta = 0
-                    return
-                }
-                if ((pendingDelta > 0 && event.angleDelta.y < 0) || (pendingDelta < 0 && event.angleDelta.y > 0))
-                    pendingDelta = 0
-                pendingDelta += event.angleDelta.y
-                if (Math.abs(pendingDelta) >= 120) {
-                    const dir = pendingDelta > 0 ? -1 : 1
-                    pendingDelta = 0
-                    quickCard.cycleStyle(dir)
-                }
-            }
-        }
+        // Finish switching uses the explicit arrow buttons below rather than
+        // scroll wheel so stray scrolling over the corner card never rewrites
+        // the clipboard (and KeyboardInteractivityNone does not receive Shift).
 
         ColumnLayout {
             id: cardContent
@@ -87,7 +70,7 @@ Window {
                     Text {
                         id: dragHint
                         anchors.centerIn: parent
-                        text: "Drag to drop · Shift+wheel for finish"
+                        text: "Drag to drop · Click to edit"
                         color: theme.muted
                         font.family: theme.fontFamily
                         font.pixelSize: 10
@@ -199,8 +182,12 @@ Window {
                     glyph: "pin"
                     quiet: true
                     enabled: !quickCard.busy
-                    hint: "Pin screenshot (Shift+click keeps finish)"
-                    onClicked: quickCard.pinInteractive()
+                    hint: "Pin screenshot (right-click keeps finish)"
+                    onClicked: quickCard.pin(false)
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: if (!quickCard.busy) quickCard.pin(true)
+                    }
                 }
                 StudioButton {
                     visible: quickCard.saved

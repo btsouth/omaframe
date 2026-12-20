@@ -442,76 +442,66 @@ void QuickAccessController::renderCandidate(const Studio::Snapshot &candidate,
               fail(r.error.isEmpty() ? "Could not render screenshot." : r.error);
               return;
             }
-            QString newPath;
-            if (candidate.saved && !candidate.filePath.isEmpty()) {
-              QString writeErr;
-              if (!writePngBytesAtomically(candidate.filePath, r.png, writeErr)) {
-                fail(writeErr.isEmpty() ? "Could not update saved file." : writeErr);
-                return;
+            // Write the saved/runtime file ONLY after clipboard copy succeeds
+            // so a clipboard failure never leaves a half-committed file on disk.
+            auto writeAndCommit = [this, candidate, r, isPrivacyUpdate,
+                                   successNote, fail]() {
+              QString newPath;
+              if (candidate.saved && !candidate.filePath.isEmpty()) {
+                QString writeErr;
+                if (!writePngBytesAtomically(candidate.filePath, r.png, writeErr)) {
+                  fail(writeErr.isEmpty() ? "Could not update saved file." : writeErr);
+                  return;
+                }
+                newPath = candidate.filePath;
+              } else {
+                newPath = Studio::writeRuntimeCopyPng(r.png);
+                if (newPath.isEmpty()) {
+                  fail("Could not prepare screenshot file for drag-and-drop.");
+                  return;
+                }
               }
-              newPath = candidate.filePath;
-            } else {
-              newPath = Studio::writeRuntimeCopyPng(r.png);
-              if (newPath.isEmpty()) {
-                fail("Could not prepare screenshot file for drag-and-drop.");
-                return;
-              }
-            }
-            if (!reCopy) {
               commitPublished(candidate, r.png, r.preview, newPath,
                               isPrivacyUpdate, successNote);
+            };
+            if (!reCopy) {
+              writeAndCommit();
               return;
             }
             if (m_copyHandler) {
               QString copyErr;
               if (!m_copyHandler(r.png, copyErr)) {
-                if (!candidate.saved && !newPath.isEmpty())
-                  QFile::remove(newPath);
                 fail(copyErr.isEmpty() ? "Could not update clipboard." : copyErr);
                 return;
               }
-              commitPublished(candidate, r.png, r.preview, newPath,
-                              isPrivacyUpdate, successNote);
+              writeAndCommit();
               return;
             }
             auto *proc = new QProcess(this);
             m_copyProcess = proc;
             connect(proc, &QProcess::finished, this,
-                    [this, proc, generation, candidate, r, newPath,
-                     isPrivacyUpdate, successNote, fail](
+                    [this, proc, generation, writeAndCommit, fail](
                         int code, QProcess::ExitStatus status) {
                       if (m_copyProcess == proc)
                         m_copyProcess = nullptr;
                       proc->deleteLater();
-                      if (generation != m_renderGeneration || !m_active) {
-                        if (!candidate.saved && !newPath.isEmpty())
-                          QFile::remove(newPath);
+                      if (generation != m_renderGeneration || !m_active)
                         return;
-                      }
                       if (status != QProcess::NormalExit || code != 0) {
-                        if (!candidate.saved && !newPath.isEmpty())
-                          QFile::remove(newPath);
                         fail("wl-copy could not update the clipboard.");
                         return;
                       }
-                      commitPublished(candidate, r.png, r.preview, newPath,
-                                      isPrivacyUpdate, successNote);
+                      writeAndCommit();
                     });
             connect(proc, &QProcess::errorOccurred, this,
-                    [this, proc, generation, candidate, newPath, fail](
-                        QProcess::ProcessError err) {
+                    [this, proc, generation, fail](QProcess::ProcessError err) {
                       if (err != QProcess::FailedToStart)
                         return;
                       if (m_copyProcess == proc)
                         m_copyProcess = nullptr;
                       proc->deleteLater();
-                      if (generation != m_renderGeneration || !m_active) {
-                        if (!candidate.saved && !newPath.isEmpty())
-                          QFile::remove(newPath);
+                      if (generation != m_renderGeneration || !m_active)
                         return;
-                      }
-                      if (!candidate.saved && !newPath.isEmpty())
-                        QFile::remove(newPath);
                       fail("Could not start wl-copy.");
                     });
             proc->start("wl-copy", {"--type", "image/png"});
