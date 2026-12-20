@@ -381,11 +381,18 @@ private:
   bool m_gifExport = false;
   QString m_savedSummary;
   QString m_gifSaved, m_gifSummary;
+  struct TrackedArecFile {
+    QString relPath;
+    quint64 dev = 0;
+    quint64 ino = 0;
+  };
   QString m_arecPath, m_arecDir, m_arecSummary, m_arecTranscriptStatus;
   QString m_lastFlaggedArecDir;
-  QStringList m_lastFlaggedArecFiles;
+  QVector<TrackedArecFile> m_lastFlaggedArecFiles;
   quint64 m_lastFlaggedArecDev = 0;
   quint64 m_lastFlaggedArecIno = 0;
+  quint64 m_lastFlaggedFramesDev = 0;
+  quint64 m_lastFlaggedFramesIno = 0;
   int m_arecSecretCount = 0;
   int m_arecTotalSecrets = 0;
   QVariantList m_arecSecretHits;

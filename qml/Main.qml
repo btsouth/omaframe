@@ -1745,6 +1745,7 @@ ApplicationWindow {
             property bool typing: item ? item.typing : false
             property bool popupOpen: item ? item.popupOpen : false
             function pause() { if (item) item.pause() }
+            function seek(seconds) { if (item) item.seek(seconds) }
             function commitText() { if (item) item.commitText() }
             function syncDraft() { if (item) item.syncDraft() }
             function closeStylePanel() { if (item) item.closeStylePanel() }

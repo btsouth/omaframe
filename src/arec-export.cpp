@@ -709,7 +709,8 @@ QVector<TranscriptSegment> runLocalTranscription(
 
 QImage decodeRedactedFrame(const Request &req, double requestedSourceSec,
                            double keptStartSec, double keptEndSec,
-                           const std::atomic_bool *cancel) {
+                           const std::atomic_bool *cancel,
+                           double *actualTimeOut = nullptr) {
   const QString streamMap =
       QString("0:v:%1").arg(std::max(0, req.videoStreamIndex));
   const double safeStart = std::max(0.0, keptStartSec);
@@ -759,14 +760,15 @@ QImage decodeRedactedFrame(const Request &req, double requestedSourceSec,
     return img;
   };
 
-  // Keep seek strictly inside [safeStart, safeEnd) so cut footage is never decoded.
+  // Keep seek strictly inside half-open [safeStart, safeEnd) so cut or
+  // trimmed-out boundary frames at exact safeEnd are never decoded.
   const double clamped =
       std::clamp(requestedSourceSec, safeStart,
                  std::max(safeStart, safeEnd - 0.02));
   double actualTime = -1.0;
   QImage frame = decodeAt(clamped, actualTime);
   auto inKeptRange = [&](double t) {
-    return std::isfinite(t) && t >= safeStart - 0.001 && t < safeEnd + 0.001;
+    return std::isfinite(t) && t >= safeStart - 0.001 && t < safeEnd - 0.0005;
   };
   if ((frame.isNull() || !inKeptRange(actualTime)) && !isCancelled(cancel)) {
     // Fallback stays strictly inside the same kept range (never -sseof on raw file).
@@ -776,6 +778,8 @@ QImage decodeRedactedFrame(const Request &req, double requestedSourceSec,
   }
   if (frame.isNull() || !inKeptRange(actualTime))
     return {};
+  if (actualTimeOut)
+    *actualTimeOut = actualTime;
 
   // Assign step numbers before filtering by visibility, evaluate visibility at
   // the DECODED frame's actual timestamp, apply redaction covers BEFORE
@@ -896,12 +900,10 @@ qint64 sourceToOutputMs(double sourceSec,
   double accum = 0.0;
   for (int i = 0; i < kept.size(); ++i) {
     const auto &r = kept[i];
-    const bool isLast = (i == kept.size() - 1);
-    // Half-open [first, second) for non-final segments so cut-out start frames
-    // never match the preceding interval.
+    // Half-open [first, second) for every kept segment so cut and trimmed-end
+    // boundary timestamps are consistently excluded.
     const bool inSeg =
-        sourceSec >= r.first - 0.0005 &&
-        (isLast ? (sourceSec <= r.second + 0.0005) : (sourceSec < r.second - 0.0005));
+        sourceSec >= r.first - 0.0005 && sourceSec < r.second - 0.0005;
     if (inSeg) {
       const double clamped = std::clamp(sourceSec, r.first, r.second);
       return qRound64((accum + (clamped - r.first)) * 1000.0);
@@ -1704,8 +1706,9 @@ Result exportBundle(
                .arg(moments.size()));
 
     Moment m = moments[i];
+    double decodedSourceSec = m.sourceSec;
     QImage redacted = decodeRedactedFrame(req, m.sourceSec, m.keptStartSec,
-                                          m.keptEndSec, cancel);
+                                          m.keptEndSec, cancel, &decodedSourceSec);
     if (isCancelled(cancel)) {
       res.cancelled = true;
       return res;
@@ -1713,6 +1716,11 @@ Result exportBundle(
     if (redacted.isNull()) {
       ++decodeFailedCount;
       continue;
+    }
+    const qint64 decodedOutMs = sourceToOutputMs(decodedSourceSec, kept);
+    if (decodedOutMs >= 0) {
+      m.sourceSec = decodedSourceSec;
+      m.outputMs = decodedOutMs;
     }
     if (!sourceCroppedResolution.isValid())
       sourceCroppedResolution = redacted.size();
