@@ -47,7 +47,7 @@ Window {
             const ctrl = event.modifiers & Qt.ControlModifier;
             const step = event.modifiers & Qt.ShiftModifier ? 10 : 1;
             // Closing one hands the keyboard back to the window being used.
-            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) { pin.dismiss(); pins.setKeyboard(overlay.screenName, false); }
+            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || (ctrl && event.key === Qt.Key_W)) { pin.dismiss(); pins.setKeyboard(overlay.screenName, false); }
             else if (ctrl && event.key === Qt.Key_C) pins.copy(pin.pinId);
             else if (ctrl && event.key === Qt.Key_S) pins.save(pin.pinId);
             else if (ctrl && event.key === Qt.Key_0) pins.actualSize(pin.pinId);
@@ -245,6 +245,43 @@ Window {
                         onReleased: { corners.resizing = false; pins.dropped(pin.pinId); }
                     }
                 }
+            }
+            // Hover close button so pins have an obvious close target without
+            // reaching for Super+W (which Hyprland sends to the window behind).
+            Rectangle {
+                id: closeButton
+                visible: !pin.clickThrough && !pin.interacting && !pin.closing
+                         && pin.width >= 64 && pin.height >= 48
+                         && (overlay.hoveredPin === pin.pinId || closeMouse.containsMouse)
+                z: 5
+                x: pin.width - 32
+                y: 8
+                width: 24
+                height: 24
+                radius: theme.radius > 0 ? 12 : 0
+                color: closeMouse.containsMouse ? theme.urgent : theme.alpha(theme.background, 0.86)
+                border.width: 1
+                border.color: closeMouse.containsMouse ? theme.urgent : theme.frame
+                Glyph {
+                    anchors.centerIn: parent
+                    width: 13
+                    height: 13
+                    name: "close"
+                    ink: closeMouse.containsMouse ? theme.readableOn(theme.urgent) : theme.text
+                }
+                MouseArea {
+                    id: closeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: {
+                        if (containsMouse) overlay.hoveredPin = pin.pinId;
+                    }
+                    onClicked: { pin.dismiss(); pins.setKeyboard(overlay.screenName, false); }
+                }
+                ToolTip.visible: closeMouse.containsMouse
+                ToolTip.delay: 400
+                ToolTip.text: "Close pin · Esc, Ctrl+W, middle-click, or double-click"
             }
             // Click-through leaves only this badge taking the pointer: click
             // it to hold the pin again.

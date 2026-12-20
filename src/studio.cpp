@@ -1533,6 +1533,12 @@ void Studio::capture(bool region, int monitor) {
   captureImpl(region, monitor, false);
 }
 void Studio::repeatLastArea() {
+  // Reload from settings in case a detached screenshot process saved a newer
+  // area while this Studio window stayed open.
+  QSettings settings;
+  m_lastAreaMonitor = settings.value("lastArea/monitor").toString();
+  m_lastArea = settings.value("lastArea/rect").toRectF();
+  m_lastAreaPixels = settings.value("lastArea/pixels").toSize();
   if (!hasLastArea()) {
     capture(true);
     return;

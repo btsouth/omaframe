@@ -311,7 +311,7 @@ QImage History::draftPreview(const Entry &e) {
 QString History::thumbnailKey(const Entry &e) {
   const auto id = e.identity;
   const auto bytes =
-      QByteArray("v2:") + e.path.toUtf8() + QByteArray::number(id.device) +
+      QByteArray("v3:") + e.path.toUtf8() + QByteArray::number(id.device) +
       ':' + QByteArray::number(id.inode) + ':' + QByteArray::number(id.size) +
       ':' + QByteArray::number(id.modified) + ':' +
       QByteArray::number(id.changed) + ':' +

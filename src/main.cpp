@@ -173,6 +173,7 @@ int main(int argc, char **argv) {
                                                    QCryptographicHash::Sha256)
                               .toHex()
                               .left(12));
+  const QString detachSocketName = socketName + ".detach";
   bool detachedCapture = false;
   QLockFile lock(socketName + ".lock");
   std::unique_ptr<QLockFile> detachLock;
@@ -199,8 +200,27 @@ int main(int argc, char **argv) {
     // this screenshot in an independent short-lived instance so the open
     // editor stays untouched and visible (allowing screenshots of Omaframe).
     detachLock = std::make_unique<QLockFile>(socketName + ".detach.lock");
-    if (!detachLock->tryLock(0))
-      return 0;
+    if (!detachLock->tryLock(0)) {
+      // Another detached capture already owns the screen (selecting, scrolling,
+      // or counting down). Forward the request so a repeated shortcut cancels
+      // an active countdown, and report busy otherwise.
+      QLocalSocket detachClient;
+      detachClient.connectToServer(detachSocketName);
+      if (detachClient.waitForConnected(1000)) {
+        detachClient.write(
+            QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        detachClient.waitForBytesWritten(1000);
+        if (detachClient.bytesAvailable() > 0 ||
+            detachClient.waitForReadyRead(2000)) {
+          if (detachClient.readAll().trimmed() == "ok")
+            return 0;
+        }
+      }
+      fprintf(stderr,
+              "Omaframe is already capturing. Finish or cancel the current "
+              "screenshot first.\n");
+      return 1;
+    }
     detachedCapture = true;
   }
   if (recordingControl)
@@ -212,6 +232,20 @@ int main(int argc, char **argv) {
     if (!server.listen(socketName))
       return 1;
   }
+  QLocalServer detachServer;
+  if (detachedCapture) {
+    QLocalServer::removeServer(detachSocketName);
+    detachServer.setSocketOptions(QLocalServer::UserAccessOption);
+    detachServer.listen(detachSocketName);
+  }
+  auto releaseDetach = [&] {
+    if (detachServer.isListening()) {
+      detachServer.close();
+      QLocalServer::removeServer(detachSocketName);
+    }
+    if (detachLock)
+      detachLock->unlock();
+  };
   auto *store = new ImageStore;
   // The studio opens on its own start screen. The sample image is optional.
   Studio studio(store, false, captureStartup);
@@ -747,6 +781,7 @@ int main(int argc, char **argv) {
   QObject::connect(&studio, &Studio::scrollEnded, &app, [&] {
     if (scrollControl)
       scrollControl->hide();
+    releaseDetach();
   });
   auto openReview = [&](const QUrl &path, bool returnsToStudio, bool forAi) {
     hideAll();
@@ -870,6 +905,7 @@ int main(int argc, char **argv) {
                         });
       });
   QObject::connect(&studio, &Studio::delayCancelled, &app, [&] {
+    releaseDetach();
     delayedEditorOrigin = false;
     if (captureCountdown) {
       captureCountdown->hide();
@@ -907,8 +943,8 @@ int main(int argc, char **argv) {
   QObject::connect(&studio, &Studio::hideStudio, &app, hideCaptureSurfaces);
   QObject::connect(&studio, &Studio::selectionDone, &app, [&] {
     clearSelections();
-    if (detachLock)
-      detachLock->unlock();
+    if (!studio.scrollSelection() && !studio.delayedCapture())
+      releaseDetach();
   });
   QObject::connect(&studio, &Studio::chooserRequested, &app, showChooser);
   QObject::connect(&studio, &Studio::captureFailed, &app, showChooser);
@@ -1008,8 +1044,7 @@ int main(int argc, char **argv) {
     process->start("notify-send", args);
   };
   QObject::connect(&studio, &Studio::dismissRequested, &app, [&] {
-    if (detachLock)
-      detachLock->unlock();
+    releaseDetach();
     delayedEditorOrigin = false;
     // Read it before returning to the studio clears the quick state.
     const Studio::Notice notice = studio.finishNotice();
@@ -1196,6 +1231,40 @@ int main(int argc, char **argv) {
                        showStudioWindow();
                      }
                    });
+  QObject::connect(&detachServer, &QLocalServer::newConnection, &app, [&] {
+    while (auto *client = detachServer.nextPendingConnection()) {
+      QObject::connect(client, &QLocalSocket::disconnected, client,
+                       &QObject::deleteLater);
+      QObject::connect(client, &QLocalSocket::readyRead, &app, [&, client] {
+        if (client->bytesAvailable() > 16384) {
+          client->abort();
+          return;
+        }
+        if (!client->canReadLine())
+          return;
+        const auto request =
+            QJsonDocument::fromJson(client->readLine()).object();
+        QString cmd;
+        int seconds;
+        CaptureRequest::ChooserOverride override;
+        if (!CaptureRequest::decode(request, cmd, seconds, override)) {
+          client->write("invalid\n");
+          client->disconnectFromServer();
+          return;
+        }
+        const auto handling =
+            CaptureRequest::handle(cmd, studio.delayedCapture(), true);
+        if (handling == CaptureRequest::Handling::Cancel) {
+          client->write("ok\n");
+          client->disconnectFromServer();
+          studio.cancelDelayedCapture();
+          return;
+        }
+        client->write("busy\n");
+        client->disconnectFromServer();
+      });
+    }
+  });
   QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
     while (auto *client = server.nextPendingConnection()) {
       QObject::connect(client, &QLocalSocket::disconnected, client,
