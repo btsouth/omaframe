@@ -473,6 +473,8 @@ void Video::open(const QUrl &url) {
             m_targetSizeMb = 0;
             m_adaptiveHue = QColor();
             m_desktopBackdrop = Frame::desktopBackdrop();
+            m_pointerTrack =
+                PointerTelemetry::load(m_source.toLocalFile() + ".pointer.json");
             readCameraTrack();
             restorePendingDraft();
             renderFramePreview();
@@ -896,6 +898,25 @@ QRectF Video::zoomViewportAt(double atSeconds) const {
   const double vx = std::clamp(cx - vw * 0.5, 0.0, 1.0 - vw);
   const double vy = std::clamp(cy - vh * 0.5, 0.0, 1.0 - vh);
   return {vx, vy, vw, vh};
+}
+
+int Video::suggestZooms() {
+  if (m_busy || m_source.isEmpty() || !m_pointerTrack.valid())
+    return 0;
+  const QVector<Frame::Edit> suggestions =
+      PointerTelemetry::suggestZooms(m_pointerTrack, m_duration);
+  if (suggestions.isEmpty()) {
+    m_status = "No steady focus areas found in the recorded pointer path.";
+    emit changed();
+    return 0;
+  }
+  m_marks.addZoomRegions(suggestions);
+  m_status = suggestions.size() == 1
+                 ? "Added 1 suggested zoom region. Edit or press Ctrl+Z to undo."
+                 : QString("Added %1 suggested zoom regions. Edit or press Ctrl+Z to undo.")
+                       .arg(suggestions.size());
+  emit changed();
+  return int(suggestions.size());
 }
 
 Frame::Options Video::frameOptions() const {

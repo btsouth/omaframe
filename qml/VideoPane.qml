@@ -1318,6 +1318,13 @@ Item {
                 onClicked: pane.tool === "zoom" ? pane.tool = "select" : pane.useTool("zoom")
             }
             StudioButton {
+                visible: video.hasPointerTrack
+                text: "Suggest zooms"; glyph: "spark"; quiet: true
+                implicitHeight: 36; enabled: pane.editable
+                hint: "Propose editable zoom regions from recorded pointer activity (Ctrl+Z undoes all)"
+                onClicked: { pane.pause(); video.suggestZooms(); }
+            }
+            StudioButton {
                 text: "Spotlight"; glyph: "box"; selected: pane.tool === "spotlight"; quiet: !selected
                 implicitHeight: 36; enabled: pane.editable
                 hint: "Drag an area to keep bright while dimming the rest · S"
