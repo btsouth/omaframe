@@ -219,11 +219,20 @@ void Video::restorePendingDraft() {
   const auto doc =
       QJsonObject::fromVariantMap(std::exchange(m_pendingDraft, {}));
   const auto state = doc.value("state").toObject().toVariantMap();
+  if (!doc.value("edits").isArray()) {
+    m_status = "This video draft is damaged. The original video is open "
+               "without edits.";
+    return;
+  }
   const auto encoded = doc.value("edits").toArray();
   QVector<Frame::Edit> edits;
   bool valid =
       validEditState(state) && encoded.size() <= MarkDocument::MaxEdits;
   for (const auto &value : encoded) {
+    if (!value.isObject()) {
+      valid = false;
+      break;
+    }
     const auto edit = Frame::editFromJson(value.toObject());
     if (!edit || edit->start > m_duration || (edit->end > m_duration + 0.05)) {
       valid = false;
@@ -240,7 +249,8 @@ void Video::restorePendingDraft() {
   frame.fill(Qt::transparent);
   m_marks.restore(frame, std::move(edits), -1);
   m_editState = state;
-  setCameraLayout(doc.value("cameraLayout").toObject().toVariantMap());
+  // Restore frame aspect/settings BEFORE clamping camera layout so portrait or
+  // square framed drafts keep their exact saved camera position.
   if (doc.contains("frame") && doc.value("frame").isObject()) {
     const QJsonObject frameObj = doc.value("frame").toObject();
     m_frameEnabled = frameObj.value("enabled").toBool(false);
@@ -256,6 +266,7 @@ void Video::restorePendingDraft() {
         std::clamp(frameObj.value("voiceBalance").toDouble(0.0), -1.0, 1.0);
     renderFramePreview();
   }
+  setCameraLayout(doc.value("cameraLayout").toObject().toVariantMap());
   m_draftSignature = state.value("signature").toString();
   m_saved = doc.value("savedPath").toString();
   if (!QFileInfo::exists(m_saved))
@@ -298,14 +309,24 @@ void Video::setCameraLayout(const QVariantMap &layout) {
   const bool square = shape == "circle" || shape == "squircle";
   const double w = std::clamp(width, 0.12, 0.5);
   const QSize canvas = framedCanvasSize();
-  const double ratio = square ? 1.0 : (9.0 / 16.0);
-  const double h = canvas.isEmpty()
-                       ? w
-                       : w * canvas.width() / std::max(1, canvas.height()) * ratio;
+  // Clamp against actual rendered bounds (which shrink square cameras on wide
+  // canvases to fit canvas height) so right/bottom alignment always works.
+  double actualW = w;
+  double actualH = w;
+  if (!canvas.isEmpty()) {
+    const double maxWidth =
+        square ? double(std::min(canvas.width(), canvas.height()))
+               : std::min(double(canvas.width()),
+                          double(canvas.height()) * 16.0 / 9.0);
+    const double pxW = std::min(w * canvas.width(), maxWidth);
+    const double pxH = square ? pxW : pxW * 9.0 / 16.0;
+    actualW = pxW / canvas.width();
+    actualH = pxH / canvas.height();
+  }
   const QVariantMap next{{"visible", layout.value("visible", true).toBool()},
                          {"width", w},
-                         {"x", std::clamp(x, 0., 1. - w)},
-                         {"y", std::clamp(y, 0., std::max(0., 1. - h))},
+                         {"x", std::clamp(x, 0., std::max(0., 1. - actualW))},
+                         {"y", std::clamp(y, 0., std::max(0., 1. - actualH))},
                          {"shape", shape},
                          {"mirror", mirror}};
   if (next == m_cameraLayout)

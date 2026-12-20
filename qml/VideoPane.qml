@@ -50,7 +50,7 @@ Item {
     readonly property bool editable: loaded && !video.busy && !loadingEditState
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     readonly property string cutsJson: JSON.stringify(cuts.map(c => [c.start.toFixed(3), c.end.toFixed(3)]))
-    readonly property string frameJson: JSON.stringify([video.frameEnabled, video.frameStyle, video.frameAspect, video.framePadding.toFixed(3), video.maxOutputHeight, video.targetSizeMb, video.voiceBalance.toFixed(2)])
+    readonly property string frameJson: JSON.stringify([video.frameEnabled, video.frameStyle, video.frameAspect, video.framePadding.toFixed(3), video.maxOutputHeight, video.targetSizeMb, video.voiceBalance.toFixed(2), video.backdropIdentity])
     readonly property string marksJson: JSON.stringify(video.marks.annotations) + "," + JSON.stringify(video.marks.cropBounds) + "," + JSON.stringify(video.cameraLayout) + "," + frameJson
     readonly property string signature: "[" + JSON.stringify(clipStart.toFixed(3)) + "," + JSON.stringify(clipEnd.toFixed(3)) + "," + (muted ? "true" : "false") + "," + cutsJson + "," + marksJson + "]"
     // The mark tool: select, blur, redact, arrow, box, text or step.
@@ -118,9 +118,20 @@ Item {
             player.play();
         }
     }
-    // Every change to the edit (trim, removed parts, sound) can be undone.
+    // Every change to the edit (trim, removed parts, sound, frame) can be undone.
     function snapshot() {
-        return { clipStart: clipStart, clipEnd: clipEnd, muted: muted, cuts: cuts.slice(), cameraLayout: Object.assign({}, video.cameraLayout) };
+        return {
+            clipStart: clipStart,
+            clipEnd: clipEnd,
+            muted: muted,
+            cuts: cuts.slice(),
+            cameraLayout: Object.assign({}, video.cameraLayout),
+            frameEnabled: video.frameEnabled,
+            frameStyle: video.frameStyle,
+            frameAspect: video.frameAspect,
+            framePadding: video.framePadding,
+            voiceBalance: video.voiceBalance
+        };
     }
     function syncDraft() {
         if (editable && clipEnd - clipStart >= 0.1)
@@ -167,6 +178,11 @@ Item {
         muted = state.muted;
         cuts = state.cuts;
         if (state.cameraLayout) video.setCameraLayout(state.cameraLayout);
+        if (state.frameStyle !== undefined) video.frameStyle = state.frameStyle;
+        if (state.frameEnabled !== undefined) video.frameEnabled = state.frameEnabled;
+        if (state.frameAspect !== undefined) video.frameAspect = state.frameAspect;
+        if (state.framePadding !== undefined) video.framePadding = state.framePadding;
+        if (state.voiceBalance !== undefined) video.voiceBalance = state.voiceBalance;
         clearSelection();
     }
     // Marks keep their own history. Their place in the order is recorded
@@ -542,7 +558,7 @@ Item {
     readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened || soundMenu.opened
     readonly property bool keys: visible && editable && shortcutsAllowed && !typing && !popupOpen && !markCanvas.dragging && !markLane.dragging
     Shortcut { sequence: "Space"; enabled: pane.keys; onActivated: pane.togglePlay() }
-    Shortcut { sequence: "F"; enabled: pane.keys; onActivated: video.frameEnabled = !video.frameEnabled }
+    Shortcut { sequence: "F"; enabled: pane.keys; onActivated: { pane.pushUndo(); video.frameEnabled = !video.frameEnabled; } }
     Repeater {
         model: 9
         Item {
@@ -550,7 +566,7 @@ Item {
             Shortcut {
                 sequence: String(index + 1)
                 enabled: pane.keys
-                onActivated: video.frameStyle = index
+                onActivated: { pane.pushUndo(); video.frameStyle = index; }
             }
         }
     }
@@ -567,7 +583,15 @@ Item {
     Shortcut { sequence: "B"; enabled: pane.keys; onActivated: pane.useTool("box") }
     Shortcut { sequence: "T"; enabled: pane.keys; onActivated: pane.useTool("text") }
     Shortcut { sequence: "N"; enabled: pane.keys; onActivated: pane.useTool("step") }
-    Shortcut { sequence: "V"; enabled: pane.keys; onActivated: pane.tool = "select" }
+    Shortcut {
+        sequence: "V"
+        enabled: pane.keys
+        onActivated: {
+            if (pane.markSelected && pane.selectedMark.type === "zoom")
+                video.marks.clearSelection();
+            pane.tool = "select";
+        }
+    }
     // Marks only: copies stay inside Omaframe, and a paste starts at the playhead.
     Shortcut { sequence: "Ctrl+C"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.copySelected() }
     Shortcut { sequence: "Ctrl+X"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.cutSelected() }
@@ -761,7 +785,7 @@ Item {
                             Layout.fillWidth: true
                             text: "Frame video (F)"
                             checked: video.frameEnabled
-                            onToggled: video.frameEnabled = checked
+                            onToggled: { pane.pushUndo(); video.frameEnabled = checked; }
                         }
                         Caption { text: "FINISH (1–9)" }
                         GridLayout {
@@ -779,7 +803,7 @@ Item {
                                     text: modelData
                                     quiet: !(video.frameActive ? video.frameStyle === index : index === 8)
                                     selected: video.frameActive ? video.frameStyle === index : index === 8
-                                    onClicked: video.frameStyle = index
+                                    onClicked: { pane.pushUndo(); video.frameStyle = index; }
                                 }
                             }
                         }
@@ -789,7 +813,7 @@ Item {
                             enabled: video.frameActive
                             model: ["Auto", "1:1 square", "16:9 widescreen", "4:3 classic", "9:16 vertical"]
                             currentIndex: video.frameAspect
-                            onActivated: video.frameAspect = currentIndex
+                            onActivated: { pane.pushUndo(); video.frameAspect = currentIndex; }
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -799,9 +823,17 @@ Item {
                         ThemedSlider {
                             Layout.fillWidth: true
                             enabled: video.frameActive
-                            from: 0.02; to: 0.18; stepSize: 0.01
+                            from: 0.02; to: 0.22; stepSize: 0.01
                             value: video.framePadding
-                            onMoved: video.framePadding = value
+                            property bool undoRecorded: false
+                            onPressedChanged: if (!pressed) undoRecorded = false
+                            onMoved: {
+                                if (!undoRecorded) {
+                                    pane.pushUndo();
+                                    undoRecorded = true;
+                                }
+                                video.framePadding = value;
+                            }
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
                         Caption { text: "OUTPUT SIZE & SHARING" }
@@ -1049,6 +1081,11 @@ Item {
                     y: -viewport.zoomRect.y * height
                     width: viewport.width / Math.max(0.0001, viewport.zoomRect.width)
                     height: viewport.height / Math.max(0.0001, viewport.zoomRect.height)
+                    feedbackViewport: Qt.rect(viewport.zoomRect.x * width,
+                                              viewport.zoomRect.y * height,
+                                              viewport.zoomRect.width * width,
+                                              viewport.zoomRect.height * height)
+                    skipZoomMarks: !viewport.editingZoom
                     visible: pane.editable && !pane.playing
                     doc: video.marks
                     tool: pane.tool

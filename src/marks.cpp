@@ -297,6 +297,10 @@ QVariantList MarkDocument::annotations() const {
                             {"y1", std::min(edit.from.y(), edit.to.y())},
                             {"x2", std::max(edit.from.x(), edit.to.x())},
                             {"y2", std::max(edit.from.y(), edit.to.y())},
+                            {"fromX", edit.from.x()},
+                            {"fromY", edit.from.y()},
+                            {"toX", edit.to.x()},
+                            {"toY", edit.to.y()},
                             {"start", edit.start},
                             {"end", edit.end < 0 ? m_duration : edit.end},
                             // A video's saved check compares these, so a
@@ -384,6 +388,9 @@ void MarkDocument::edit(const QString &type, double x1, double y1,
   if (type == "text" && text.trimmed().isEmpty())
     return;
   if (type != "step" && type != "text" && QLineF(a, b).length() < 0.006)
+    return;
+  if ((type == "zoom" || type == "spotlight") &&
+      (std::abs(a.x() - b.x()) < 0.004 || std::abs(a.y() - b.y()) < 0.004))
     return;
   if (m_edits.size() >= MaxEdits && !(type == "crop" && hasCrop())) {
     emit message("This image has reached the 100-edit limit.");
@@ -620,13 +627,14 @@ QVariantMap MarkDocument::selectedAnnotation() const {
           {"start", edit.start},
           {"end", edit.end < 0 ? m_duration : edit.end}};
 }
-int MarkDocument::hitIndex(double x, double y, bool edgesOnly) const {
+int MarkDocument::hitIndex(double x, double y, bool edgesOnly,
+                           bool skipZoom) const {
   const QRectF crop = cropBounds();
   const QPointF point(std::clamp(x, 0., 1.), std::clamp(y, 0., 1.));
   const double tolerance = 0.018;
   for (int i = m_edits.size() - 1; i >= 0; --i) {
     const auto &edit = m_edits[i];
-    if (edit.type == "crop" || !showing(edit))
+    if (edit.type == "crop" || (skipZoom && edit.type == "zoom") || !showing(edit))
       continue;
     const QPointF a((edit.from.x() - crop.x()) / crop.width(),
                     (edit.from.y() - crop.y()) / crop.height());
@@ -723,8 +731,9 @@ void MarkDocument::select(int index) {
   m_selected = index;
   emit changed();
 }
-QVariantMap MarkDocument::hitAt(double x, double y, bool edgesOnly) const {
-  const int found = hitIndex(x, y, edgesOnly);
+QVariantMap MarkDocument::hitAt(double x, double y, bool edgesOnly,
+                                bool skipZoom) const {
+  const int found = hitIndex(x, y, edgesOnly, skipZoom);
   if (found < 0)
     return {};
   const QRectF crop = cropBounds();
@@ -1023,6 +1032,9 @@ void MarkDocument::resizeSelected(int handle, double x, double y) {
     else return;
   }
   if (QLineF(a, b).length() < 0.006 || (a == edit.from && b == edit.to))
+    return;
+  if ((edit.type == "zoom" || edit.type == "spotlight") &&
+      (std::abs(a.x() - b.x()) < 0.004 || std::abs(a.y() - b.y()) < 0.004))
     return;
   saveHistory();
   if (edit.type == "pen") {

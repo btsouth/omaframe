@@ -89,6 +89,7 @@ class Video : public QObject {
   Q_PROPERTY(int maxOutputHeight READ maxOutputHeight WRITE setMaxOutputHeight NOTIFY changed)
   /** Target MP4 file size cap in MB (0 = best quality CRF 16, 10 or 25). */
   Q_PROPERTY(int targetSizeMb READ targetSizeMb WRITE setTargetSizeMb NOTIFY changed)
+  Q_PROPERTY(QString backdropIdentity READ backdropIdentity NOTIFY changed)
   Q_PROPERTY(bool hasOmacut READ hasOmacut CONSTANT)
   Q_PROPERTY(bool hasPointerTrack READ hasPointerTrack NOTIFY changed)
   /** True when this recording carries separate desktop (0) and mic (1) tracks. */
@@ -157,6 +158,7 @@ public:
   void setMaxOutputHeight(int height);
   int targetSizeMb() const { return m_targetSizeMb; }
   void setTargetSizeMb(int mb);
+  QString backdropIdentity() const;
   bool hasOmacut() const;
   /** Extracts the frame at `seconds`, applies active marks & crop, and emits
    *  frameGrabbed() for opening in the screenshot editor. */
@@ -264,6 +266,9 @@ private:
                              {"y", 0.72},
                              {"shape", "rect"},
                              {"mirror", false}};
+  QString m_framePreviewKey;
+  int m_sourceGeneration = 0;
+  double m_videoStartTime = 0.0;
   bool m_frameEnabled = false;
   int m_frameStyle = 2;
   int m_frameAspect = 0;

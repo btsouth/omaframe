@@ -22,6 +22,7 @@ Item {
     property real duration: 0
     // The owner supplies the visible part when this canvas is zoomed or scrolled.
     property rect feedbackViewport: Qt.rect(0, 0, width, height)
+    property bool skipZoomMarks: false
     property var constraintFeedback: ({})
     readonly property bool constraintActive: drawArea.interaction !== "none"
         && (drawArea.moved || (drawArea.interaction === "resize" && drawArea.resizeDragged))
@@ -38,7 +39,7 @@ Item {
     function canPanAt(x, y) {
         if (typing) return false;
         if (x < 0 || y < 0 || x > width || y > height) return true;
-        return drawArea.handleAt(x, y) < 0 && doc.hitAt(x / width, y / height, false).index === undefined;
+        return drawArea.handleAt(x, y) < 0 && doc.hitAt(x / width, y / height, false, skipZoomMarks).index === undefined;
     }
     function updateHoverAt(x, y) {
         if (x < 0 || y < 0 || x > width || y > height) {
@@ -266,7 +267,7 @@ Item {
             // Existing marks stay editable with any tool. Drawing tools
             // pick up filled areas only by their edge, so a new mark can
             // still start inside one.
-            const hit = editSurface.doc.hitAt(nx, ny, editSurface.tool !== "select");
+            const hit = editSurface.doc.hitAt(nx, ny, editSurface.tool !== "select", editSurface.skipZoomMarks);
             if (hit.index !== undefined) {
                 editSurface.doc.select(hit.index);
                 pressedType = hit.type;
@@ -275,7 +276,7 @@ Item {
                 guide.requestPaint();
                 return;
             }
-            const inside = editSurface.doc.hitAt(nx, ny, false);
+            const inside = editSurface.doc.hitAt(nx, ny, false, editSurface.skipZoomMarks);
             pressedInside = inside.index !== undefined ? inside.index : -1;
             editSurface.doc.clearSelection();
             if (editSurface.tool === "select") {
@@ -297,7 +298,7 @@ Item {
             else if (editSurface.tool === "crop") {
                 const crop = editSurface.doc.cropBounds;
                 hoverMark = !editSurface.cropCurrentView && editSurface.doc.hasCrop && x/width > crop.x && x/width < crop.x+crop.width && y/height > crop.y && y/height < crop.y+crop.height ? ({type: "crop"}) : ({});
-            } else hoverMark = editSurface.doc.hitAt(x / width, y / height, editSurface.tool !== "select");
+            } else hoverMark = editSurface.doc.hitAt(x / width, y / height, editSurface.tool !== "select", editSurface.skipZoomMarks);
         }
         onPositionChanged: function (mouse) {
             if (!pressed) {
@@ -358,7 +359,7 @@ Item {
             guide.requestPaint();
         }
         onDoubleClicked: function (mouse) {
-            const hit = editSurface.doc.hitAt(mouse.x / width, mouse.y / height);
+            const hit = editSurface.doc.hitAt(mouse.x / width, mouse.y / height, false, editSurface.skipZoomMarks);
             if (hit.type === "text") {
                 interaction = "none";
                 editSurface.doc.select(hit.index);
