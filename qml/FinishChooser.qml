@@ -86,13 +86,13 @@ Window {
             }
             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
             if (event.key === Qt.Key_Left || event.key === Qt.Key_Comma || event.key === Qt.Key_Less) {
-                chooser.select((chooser.selected + 8) % 9); event.accepted = true
+                chooser.select((chooser.selected + 8) % 9); keyboard.forceActiveFocus(); event.accepted = true
             } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Period || event.key === Qt.Key_Greater) {
-                chooser.select((chooser.selected + 1) % 9); event.accepted = true
+                chooser.select((chooser.selected + 1) % 9); keyboard.forceActiveFocus(); event.accepted = true
             } else if (event.key === Qt.Key_Up) {
-                chooser.select((chooser.selected + 6) % 9); event.accepted = true
+                chooser.select((chooser.selected + 6) % 9); keyboard.forceActiveFocus(); event.accepted = true
             } else if (event.key === Qt.Key_Down) {
-                chooser.select((chooser.selected + 3) % 9); event.accepted = true
+                chooser.select((chooser.selected + 3) % 9); keyboard.forceActiveFocus(); event.accepted = true
             } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {chooser.choose(event.key - Qt.Key_1); event.accepted = true}
             else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && keyboard.activeFocus) {chooser.finish(); event.accepted = true}
             else if (event.key === Qt.Key_E) {chooser.edit(); event.accepted = true}

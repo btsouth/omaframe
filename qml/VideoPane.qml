@@ -614,17 +614,18 @@ Item {
     Shortcut { sequence: "Ctrl+D"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.duplicateSelected() }
     Shortcut { sequence: "Ctrl+V"; enabled: pane.keys && video.marks.canPaste; onActivated: { pane.pause(); pane.tool = "select"; video.marks.paste(); } }
     // Arrow keys move a selected mark, like the screenshot editor, and
-    // otherwise step through time.
-    Shortcut { sequence: "Left"; enabled: pane.keys; onActivated: pane.markSelected ? video.marks.nudgeSelected(-1, 0) : pane.nudge(-0.1) }
-    Shortcut { sequence: "Right"; enabled: pane.keys; onActivated: pane.markSelected ? video.marks.nudgeSelected(1, 0) : pane.nudge(0.1) }
-    Shortcut { sequence: "Shift+Left"; enabled: pane.keys; onActivated: pane.markSelected ? video.marks.nudgeSelected(-10, 0) : pane.nudge(-1) }
-    Shortcut { sequence: "Shift+Right"; enabled: pane.keys; onActivated: pane.markSelected ? video.marks.nudgeSelected(10, 0) : pane.nudge(1) }
-    Shortcut { sequence: "Up"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, -1) }
-    Shortcut { sequence: "Down"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, 1) }
-    Shortcut { sequence: "Shift+Up"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, -10) }
-    Shortcut { sequence: "Shift+Down"; enabled: pane.keys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, 10) }
-    Shortcut { sequence: "Home"; enabled: pane.keys; onActivated: { player.pause(); pane.seek(pane.clipStart); } }
-    Shortcut { sequence: "End"; enabled: pane.keys; onActivated: { player.pause(); pane.seek(Math.max(pane.clipStart, pane.clipEnd - 0.1)); } }
+    // otherwise step through time (unless the Frame padding slider is focused).
+    readonly property bool arrowKeys: pane.keys && !framePaddingSlider.activeFocus
+    Shortcut { sequence: "Left"; enabled: pane.arrowKeys; onActivated: pane.markSelected ? video.marks.nudgeSelected(-1, 0) : pane.nudge(-0.1) }
+    Shortcut { sequence: "Right"; enabled: pane.arrowKeys; onActivated: pane.markSelected ? video.marks.nudgeSelected(1, 0) : pane.nudge(0.1) }
+    Shortcut { sequence: "Shift+Left"; enabled: pane.arrowKeys; onActivated: pane.markSelected ? video.marks.nudgeSelected(-10, 0) : pane.nudge(-1) }
+    Shortcut { sequence: "Shift+Right"; enabled: pane.arrowKeys; onActivated: pane.markSelected ? video.marks.nudgeSelected(10, 0) : pane.nudge(1) }
+    Shortcut { sequence: "Up"; enabled: pane.arrowKeys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, -1) }
+    Shortcut { sequence: "Down"; enabled: pane.arrowKeys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, 1) }
+    Shortcut { sequence: "Shift+Up"; enabled: pane.arrowKeys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, -10) }
+    Shortcut { sequence: "Shift+Down"; enabled: pane.arrowKeys && pane.markSelected; onActivated: video.marks.nudgeSelected(0, 10) }
+    Shortcut { sequence: "Home"; enabled: pane.arrowKeys; onActivated: { player.pause(); pane.seek(pane.clipStart); } }
+    Shortcut { sequence: "End"; enabled: pane.arrowKeys; onActivated: { player.pause(); pane.seek(Math.max(pane.clipStart, pane.clipEnd - 0.1)); } }
     Shortcut { sequence: "Ctrl+Z"; enabled: pane.keys && pane.undoStack.length > 0; onActivated: pane.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: pane.keys && pane.redoStack.length > 0; onActivated: pane.redo() }
 
@@ -1389,6 +1390,7 @@ Item {
                             Text { text: Math.round(video.framePadding * 100) + "%"; font.pixelSize: 11; color: theme.selectedText }
                         }
                         ThemedSlider {
+                            id: framePaddingSlider
                             Layout.fillWidth: true
                             from: 0.02; to: 0.22; stepSize: 0.01
                             value: video.framePadding
