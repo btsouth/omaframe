@@ -158,6 +158,14 @@ Window {
                         checked: recorder.suppressStartupPop
                         onToggled: recorder.suppressStartupPop = checked
                     }
+                    RecordToggle {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        visible: recorder.desktopAudio && recorder.micAudio
+                        text: "Keep voice and computer sound on separate tracks"
+                        checked: recorder.separateAudioTracks
+                        onToggled: recorder.separateAudioTracks = checked
+                    }
                     Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
                     RecordToggle {
                         Layout.fillWidth: true; Layout.minimumWidth: 0

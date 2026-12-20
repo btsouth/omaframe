@@ -160,6 +160,12 @@ while True:
  void audioFlagsAreExplicitAndCombined() {
    auto a=Recording::arguments("800x600+-1200+20","/tmp/name with spaces.mp4","speakers.monitor","clean_desktop_microphone",false);
    QCOMPARE(a[a.indexOf("-a")+1],QString("speakers.monitor|clean_desktop_microphone"));
+   auto sep=Recording::arguments("800x600+-1200+20","/tmp/sep.mp4","speakers.monitor","clean_desktop_microphone",true,true);
+   const int firstA=sep.indexOf("-a");
+   const int secondA=sep.indexOf("-a",firstA+1);
+   QVERIFY(firstA>=0 && secondA>firstA);
+   QCOMPARE(sep[firstA+1],QString("speakers.monitor"));
+   QCOMPARE(sep[secondA+1],QString("clean_desktop_microphone"));
    QCOMPARE(a[a.indexOf("-cursor")+1],QString("no"));
    QCOMPARE(a[a.indexOf("-o")+1],QString("/tmp/name with spaces.mp4"));
    QCOMPARE(a[a.indexOf("-write-first-frame-ts")+1],QString("yes"));

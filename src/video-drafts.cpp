@@ -80,7 +80,8 @@ bool Video::edited() const {
          start > 0.001 || end < m_duration - 0.001 ||
          m_editState.value("muted").toBool() ||
          !m_editState.value("cuts").toList().isEmpty() ||
-         cameraVisible || frameActive() ||
+         cameraVisible || frameActive() || m_hasDualAudio ||
+         std::abs(m_voiceBalance) > 0.001 ||
          m_maxOutputHeight > 0 || m_targetSizeMb > 0;
 }
 void Video::setEditState(const QVariantMap &state) {
@@ -139,7 +140,8 @@ bool Video::saveDraftNow() {
                              {"aspect", m_frameAspect},
                              {"padding", m_framePadding},
                              {"maxOutputHeight", m_maxOutputHeight},
-                             {"targetSizeMb", m_targetSizeMb}};
+                             {"targetSizeMb", m_targetSizeMb},
+                             {"voiceBalance", m_voiceBalance}};
   const QJsonObject document{
       {"version", 1},
       {"name", m_name},
@@ -250,6 +252,8 @@ void Video::restorePendingDraft() {
     m_maxOutputHeight = cap == 1080 ? 1080 : 0;
     const int targetMb = frameObj.value("targetSizeMb").toInt(0);
     m_targetSizeMb = (targetMb == 10 || targetMb == 25) ? targetMb : 0;
+    m_voiceBalance =
+        std::clamp(frameObj.value("voiceBalance").toDouble(0.0), -1.0, 1.0);
     renderFramePreview();
   }
   m_draftSignature = state.value("signature").toString();

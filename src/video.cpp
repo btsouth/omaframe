@@ -203,6 +203,9 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
   m_draftTimer.setSingleShot(true);
   m_draftTimer.setInterval(250);
   connect(&m_draftTimer, &QTimer::timeout, this, &Video::saveDraftNow);
+  m_audioProxyTimer.setSingleShot(true);
+  m_audioProxyTimer.setInterval(250);
+  connect(&m_audioProxyTimer, &QTimer::timeout, this, &Video::rebuildAudioProxy);
   m_marks.setLockCheck([this] { return m_busy; });
   connect(&m_marks, &MarkDocument::message, this, [this](const QString &text) {
     m_status = text;
@@ -342,7 +345,7 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
               watcher->setFuture(QtConcurrent::run(
                   [path = m_temporary, expected = m_exportDuration,
                    gif = m_gifExport,
-                   expectedAudio = m_muteExport ? 0 : m_audioTracks,
+                   expectedAudio = m_exportExpectedAudio,
                    maxBytes = (!m_gifExport && m_targetSizeMb > 0)
                                   ? qint64(m_targetSizeMb) * 1024 * 1024
                                   : qint64(0)] {
@@ -471,14 +474,26 @@ void Video::open(const QUrl &url) {
             m_frameEnabled = false;
             m_maxOutputHeight = 0;
             m_targetSizeMb = 0;
+            m_voiceBalance = 0.0;
+            m_audioProxy.clear();
+            m_audioProxyDir.reset();
+            m_waveform.clear();
+            m_detectingSilences = false;
+            ++m_audioProxyGen;
+            ++m_waveformGen;
+            ++m_silenceGen;
             m_adaptiveHue = QColor();
             m_desktopBackdrop = Frame::desktopBackdrop();
             m_pointerTrack =
                 PointerTelemetry::load(m_source.toLocalFile() + ".pointer.json");
+            readAudioRoles();
             readCameraTrack();
             restorePendingDraft();
             renderFramePreview();
             makeThumbnails();
+            makeWaveform();
+            if (m_hasDualAudio)
+              rebuildAudioProxy();
             emit changed();
             emit loaded();
           });
@@ -919,6 +934,227 @@ int Video::suggestZooms() {
   return int(suggestions.size());
 }
 
+Video::AudioPolicy Video::exportAudioPolicy(bool mute) const {
+  if (mute || m_audioTracks == 0)
+    return AudioPolicy::Muted;
+  if (m_hasDualAudio && m_audioTracks >= 2)
+    return AudioPolicy::MixToStereo;
+  return AudioPolicy::PreserveTracks;
+}
+
+void Video::readAudioRoles() {
+  m_hasDualAudio = false;
+  if (m_audioTracks < 2)
+    return;
+  const QString path = m_source.toLocalFile() + ".audio.json";
+  const QFileInfo info(path);
+  if (!info.isFile() || info.isSymLink() || info.size() > 64 * 1024)
+    return;
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly))
+    return;
+  const QJsonObject doc = QJsonDocument::fromJson(f.readAll()).object();
+  if (doc.value("version").toInt() != 1)
+    return;
+  const QJsonArray tracks = doc.value("tracks").toArray();
+  m_hasDualAudio = tracks.size() >= 2 && tracks[0].toString() == "desktop" &&
+                   tracks[1].toString() == "mic";
+}
+
+void Video::setVoiceBalance(double balance) {
+  if (m_busy || !std::isfinite(balance))
+    return;
+  balance = std::clamp(balance, -1.0, 1.0);
+  if (qFuzzyCompare(m_voiceBalance + 2.0, balance + 2.0))
+    return;
+  m_voiceBalance = balance;
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  if (m_hasDualAudio)
+    scheduleAudioProxy();
+  emit changed();
+}
+
+void Video::scheduleAudioProxy() {
+  m_audioProxyTimer.start();
+}
+
+void Video::rebuildAudioProxy() {
+  if (!m_hasDualAudio || m_source.isEmpty())
+    return;
+  const int gen = ++m_audioProxyGen;
+  if (!m_audioProxyDir)
+    m_audioProxyDir = std::make_unique<QTemporaryDir>();
+  if (!m_audioProxyDir->isValid())
+    return;
+  const QString outPath =
+      m_audioProxyDir->filePath(QString("preview-mix-%1.mp4").arg(gen));
+  const QString src = m_source.toLocalFile();
+  const double dGain =
+      m_voiceBalance <= 0.0 ? 1.0 : std::max(0.0, 1.0 - m_voiceBalance);
+  const double mGain =
+      m_voiceBalance >= 0.0 ? 1.0 : std::max(0.0, 1.0 + m_voiceBalance);
+  auto *watcher = new QFutureWatcher<QString>(this);
+  connect(watcher, &QFutureWatcher<QString>::finished, this,
+          [this, watcher, gen] {
+            const QString built = watcher->result();
+            watcher->deleteLater();
+            if (gen != m_audioProxyGen || built.isEmpty())
+              return;
+            m_audioProxy = QUrl::fromLocalFile(built);
+            emit changed();
+          });
+  watcher->setFuture(QtConcurrent::run([src, outPath, dGain, mGain] {
+    const QString filter =
+        QString("[0:a:0]volume=%1[d];[0:a:1]volume=%2[m];"
+                "[d][m]amix=inputs=2:duration=longest:normalize=0[a]")
+            .arg(dGain, 0, 'f', 3)
+            .arg(mGain, 0, 'f', 3);
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", {"-hide_banner", "-loglevel", "error", "-nostdin",
+                            "-y", "-i", src, "-filter_complex", filter, "-map",
+                            "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a",
+                            "aac", "-b:a", "128k", "-movflags", "+faststart",
+                            outPath});
+    if (!ffmpeg.waitForFinished(15000) ||
+        ffmpeg.exitStatus() != QProcess::NormalExit ||
+        ffmpeg.exitCode() != 0 || !QFileInfo::exists(outPath)) {
+      ffmpeg.kill();
+      ffmpeg.waitForFinished();
+      return QString();
+    }
+    return outPath;
+  }));
+}
+
+void Video::makeWaveform() {
+  const int gen = ++m_waveformGen;
+  m_waveform.clear();
+  if (m_audioTracks <= 0 || m_source.isEmpty())
+    return;
+  const QString src = m_source.toLocalFile();
+  const int trackIndex = m_hasDualAudio ? 1 : 0;
+  auto *watcher = new QFutureWatcher<QVariantList>(this);
+  connect(watcher, &QFutureWatcher<QVariantList>::finished, this,
+          [this, watcher, gen] {
+            const QVariantList peaks = watcher->result();
+            watcher->deleteLater();
+            if (gen != m_waveformGen)
+              return;
+            m_waveform = peaks;
+            emit changed();
+          });
+  watcher->setFuture(QtConcurrent::run([src, trackIndex] {
+    QVariantList result;
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", {"-hide_banner", "-loglevel", "error", "-nostdin",
+                            "-i", src, "-map",
+                            QString("0:a:%1").arg(trackIndex), "-ac", "1",
+                            "-ar", "2000", "-f", "s16le", "pipe:1"});
+    if (!ffmpeg.waitForFinished(15000) ||
+        ffmpeg.exitStatus() != QProcess::NormalExit ||
+        ffmpeg.exitCode() != 0) {
+      ffmpeg.kill();
+      ffmpeg.waitForFinished();
+      return result;
+    }
+    const QByteArray raw = ffmpeg.readAllStandardOutput();
+    const qsizetype sampleCount = raw.size() / 2;
+    if (sampleCount < 4)
+      return result;
+    const auto *samples = reinterpret_cast<const int16_t *>(raw.constData());
+    constexpr int kBuckets = 160;
+    QVector<double> buckets(kBuckets, 0.0);
+    double maxPeak = 0.001;
+    for (int b = 0; b < kBuckets; ++b) {
+      const qsizetype from = (b * sampleCount) / kBuckets;
+      const qsizetype to = std::max(from + 1, ((b + 1) * sampleCount) / kBuckets);
+      int peak = 0;
+      for (qsizetype i = from; i < to && i < sampleCount; ++i)
+        peak = std::max(peak, std::abs(int(samples[i])));
+      const double norm = double(peak) / 32768.0;
+      buckets[b] = norm;
+      maxPeak = std::max(maxPeak, norm);
+    }
+    result.reserve(kBuckets);
+    const double scale = maxPeak > 0.05 ? (1.0 / maxPeak) : 1.0;
+    for (double v : buckets)
+      result.append(std::clamp(v * scale, 0.0, 1.0));
+    return result;
+  }));
+}
+
+void Video::detectSilences() {
+  if (m_busy || m_source.isEmpty() || m_audioTracks <= 0 || m_detectingSilences)
+    return;
+  const int gen = ++m_silenceGen;
+  m_detectingSilences = true;
+  emit changed();
+  const QString src = m_source.toLocalFile();
+  const int trackIndex = m_hasDualAudio ? 1 : 0;
+  const double dur = m_duration;
+  auto *watcher = new QFutureWatcher<QVariantList>(this);
+  connect(watcher, &QFutureWatcher<QVariantList>::finished, this,
+          [this, watcher, gen] {
+            const QVariantList ranges = watcher->result();
+            watcher->deleteLater();
+            if (gen != m_silenceGen)
+              return;
+            m_detectingSilences = false;
+            if (ranges.isEmpty()) {
+              m_status = "No long silences found to cut.";
+              emit changed();
+              return;
+            }
+            m_status = ranges.size() == 1
+                           ? "Suggested 1 silence cut. Press Ctrl+Z to undo."
+                           : QString("Suggested %1 silence cuts. Press Ctrl+Z to undo.")
+                                 .arg(ranges.size());
+            emit changed();
+            emit silencesSuggested(ranges);
+          });
+  watcher->setFuture(QtConcurrent::run([src, trackIndex, dur] {
+    QVariantList cuts;
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", {"-hide_banner", "-nostdin", "-i", src, "-map",
+                            QString("0:a:%1").arg(trackIndex), "-af",
+                            "silencedetect=n=-35dB:d=1.2", "-f", "null", "-"});
+    if (!ffmpeg.waitForFinished(20000) ||
+        ffmpeg.exitStatus() != QProcess::NormalExit) {
+      ffmpeg.kill();
+      ffmpeg.waitForFinished();
+      return cuts;
+    }
+    const QString log = QString::fromUtf8(ffmpeg.readAllStandardError());
+    static const QRegularExpression startRe(R"(silence_start:\s*([0-9.]+))");
+    static const QRegularExpression endRe(R"(silence_end:\s*([0-9.]+))");
+    double currentStart = -1.0;
+    for (const QString &line : log.split('\n')) {
+      if (const auto m = startRe.match(line); m.hasMatch()) {
+        currentStart = m.captured(1).toDouble();
+      } else if (const auto m = endRe.match(line);
+                 m.hasMatch() && currentStart >= 0.0) {
+        const double rawEnd = m.captured(1).toDouble();
+        // Keep 0.2s padding around speech edges so words are never clipped.
+        const double s = std::clamp(currentStart + 0.20, 0.0, dur);
+        const double e = std::clamp(rawEnd - 0.20, 0.0, dur);
+        if (e - s >= 0.40)
+          cuts.append(QVariantMap{{"start", s}, {"end", e}});
+        currentStart = -1.0;
+      }
+    }
+    if (currentStart >= 0.0) {
+      const double s = std::clamp(currentStart + 0.20, 0.0, dur);
+      const double e = std::clamp(dur - 0.10, 0.0, dur);
+      if (e - s >= 0.40)
+        cuts.append(QVariantMap{{"start", s}, {"end", e}});
+    }
+    return cuts;
+  }));
+}
+
 Frame::Options Video::frameOptions() const {
   return {frameActive() ? m_frameStyle : 8, m_framePadding, m_frameAspect};
 }
@@ -1266,8 +1502,14 @@ void Video::exportEditedAs(double start, double end, bool mute,
   const QVector<ZoomSpec> zoomSpecs =
       collectZoomSpecs(marks, cropBounds(), m_duration);
   const bool zoomed = !zoomSpecs.isEmpty();
-  const bool composed =
-      m_marks.hasCrop() || cameraVisible || framed || resized || zoomed;
+  const AudioPolicy audioPolicy = exportAudioPolicy(mute);
+  m_exportExpectedAudio =
+      audioPolicy == AudioPolicy::Muted
+          ? 0
+          : (audioPolicy == AudioPolicy::MixToStereo ? 1 : m_audioTracks);
+  const bool mixAudio = audioPolicy == AudioPolicy::MixToStereo;
+  const bool composed = m_marks.hasCrop() || cameraVisible || framed ||
+                        resized || zoomed || mixAudio;
   const bool streamCopy = !gif && !marked && !composed && !sizeTargeted &&
                           kept.size() == 1 && m_copyCompatible &&
                           start <= 0.001;
@@ -1494,6 +1736,15 @@ void Video::exportEditedAs(double start, double end, bool mute,
         filters << QString("%1concat=n=%2:v=0:a=1[a%3]")
                        .arg(inputs).arg(kept.size()).arg(track);
       }
+      if (mixAudio && m_audioTracks >= 2) {
+        const double dGain =
+            m_voiceBalance <= 0.0 ? 1.0 : std::max(0.0, 1.0 - m_voiceBalance);
+        const double mGain =
+            m_voiceBalance >= 0.0 ? 1.0 : std::max(0.0, 1.0 + m_voiceBalance);
+        filters << QString("[a0]volume=%1[ad_mix]").arg(dGain, 0, 'f', 3)
+                << QString("[a1]volume=%1[am_mix]").arg(mGain, 0, 'f', 3)
+                << "[ad_mix][am_mix]amix=inputs=2:duration=longest:normalize=0[amixed]";
+      }
     }
     if (gif) {
       // A fresh palette per frame keeps encoding streaming, rather than
@@ -1514,7 +1765,10 @@ void Video::exportEditedAs(double start, double end, bool mute,
          << (gif ? "[gif]" : "[v]");
     if (mute)
       args << "-an";
-    else {
+    else if (mixAudio && m_audioTracks >= 2) {
+      args << "-map" << "[amixed]" << "-c:a" << "aac" << "-b:a"
+           << (sizeTargeted ? "96k" : "192k");
+    } else {
       for (int track = 0; track < m_audioTracks; ++track)
         args << "-map" << QString("[a%1]").arg(track);
       if (m_audioTracks)

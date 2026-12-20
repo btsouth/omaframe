@@ -964,6 +964,75 @@ private slots:
     video.marks()->undo();
     QVERIFY(video.marks()->edits().isEmpty());
   }
+  void dualAudioMixesToSingleTrackGeneratesWaveformAndDetectsSilences() {
+    // Build a 4s clip with 2 audio tracks: track 0 (440 Hz tone) and track 1
+    // (1s tone, 2s silence, 1s tone) so waveform + silence detection + mixing all test cleanly.
+    const QString dual = temp.filePath("dual-audio.mp4");
+    QProcess makeDual;
+    makeDual.start("ffmpeg",
+                   {"-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=white:s=320x240:r=24:d=4",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=2",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+                    "-filter_complex", "[2:a][3:a][4:a]concat=n=3:v=0:a=1[mic]",
+                    "-map", "0:v:0", "-map", "1:a:0", "-map", "[mic]",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    dual});
+    QVERIFY(makeDual.waitForFinished(15000));
+    QCOMPARE(makeDual.exitCode(), 0);
+
+    // Without .audio.json, a 2-track video is treated as an ordinary import (PreserveTracks).
+    {
+      Video imported;
+      imported.open(QUrl::fromLocalFile(dual));
+      QTRY_VERIFY_WITH_TIMEOUT(!imported.busy(), 12000);
+      QCOMPARE(imported.audioTracks(), 2);
+      QVERIFY(!imported.hasDualAudio());
+    }
+
+    // With .audio.json, Omaframe enables balance mixing, waveform, proxy & silence cuts.
+    QFile meta(dual + ".audio.json");
+    QVERIFY(meta.open(QIODevice::WriteOnly));
+    meta.write(QJsonDocument(QJsonObject{{"version", 1},
+                                         {"tracks", QJsonArray{"desktop", "mic"}}})
+                   .toJson());
+    meta.close();
+
+    Video video;
+    video.setOutputDirectory(QUrl::fromLocalFile(temp.filePath("dual-out")));
+    video.open(QUrl::fromLocalFile(dual));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+    QVERIFY(video.hasDualAudio());
+    QVERIFY(video.edited());
+    QTRY_COMPARE_WITH_TIMEOUT(video.waveform().size(), 160, 12000);
+    QTRY_VERIFY_WITH_TIMEOUT(video.playbackSource() != video.source(), 15000);
+
+    // Silence detection finds the 2s silent gap on the mic track.
+    QSignalSpy silenceSpy(&video, &Video::silencesSuggested);
+    video.detectSilences();
+    QTRY_COMPARE_WITH_TIMEOUT(silenceSpy.count(), 1, 15000);
+    const QVariantList ranges = silenceSpy.first().first().toList();
+    QVERIFY(!ranges.isEmpty());
+    const QVariantMap firstGap = ranges.first().toMap();
+    QVERIFY(firstGap.value("start").toDouble() >= 1.0 &&
+            firstGap.value("end").toDouble() <= 3.1);
+
+    // Export mixes both tracks down to 1 universally playable audio stream.
+    video.setVoiceBalance(0.4);
+    video.exportClip(0, 2.0, false);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 20000);
+    QVERIFY2(!video.savedPath().isEmpty(), qPrintable(video.status()));
+    QProcess probe;
+    probe.start("ffprobe", {"-v", "error", "-select_streams", "a",
+                            "-show_entries", "stream=codec_type", "-of",
+                            "csv=p=0", video.savedPath()});
+    QVERIFY(probe.waitForFinished(10000));
+    const auto audioLines =
+        probe.readAllStandardOutput().trimmed().split('\n');
+    QCOMPARE(audioLines.size(), 1);
+  }
 };
 
 QTEST_MAIN(VideoMarksTest)

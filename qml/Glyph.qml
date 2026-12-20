@@ -84,6 +84,15 @@ Canvas {
             line(12, 20, 6, 16);
             line(5, 18, 10, 22);
             line(3, 22, 21, 22);
+        } else if (name === "spotlight") {
+            c.rect(3, 4, 18, 16);
+            c.moveTo(16, 12);
+            c.arc(12, 12, 4, 0, Math.PI * 2);
+        } else if (name === "zoom") {
+            c.arc(10.5, 10.5, 6.5, 0, Math.PI * 2);
+            line(15.5, 15.5, 21, 21);
+            line(8, 10.5, 13, 10.5);
+            line(10.5, 8, 10.5, 13);
         } else if (name === "redact") {
             c.fillRect(3, 7, 18, 10);
             line(3, 3, 8, 3);

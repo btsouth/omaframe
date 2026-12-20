@@ -55,9 +55,10 @@ QString publishPart(const QString &part, const QString &final, bool incomplete);
 void recoverParts(const QString &folder, qint64 minimumAgeSeconds = 3600);
 QStringList arguments(const QString &target, const QString &path,
                       const QString &desktopSource, const QString &micSource,
-                      bool cursor);
+                      bool cursor, bool separateTracks = false);
 QStringList arguments(const QString &target, const QString &path,
-                      const AudioSnapshot &audio, bool cursor);
+                      const AudioSnapshot &audio, bool cursor,
+                      bool separateTracks = false);
 /** The program and arguments that start GPU Screen Recorder. It runs with
  *  the plain name `gpu-screen-recorder` as its command, which is what the
  *  Omarchy bar's recording icon looks for. QProcess alone would start it as
@@ -83,6 +84,7 @@ class Recorder final : public QObject {
   Q_PROPERTY(bool micAudio READ micAudio WRITE setMicAudio NOTIFY changed)
   Q_PROPERTY(bool cursor READ cursor WRITE setCursor NOTIFY changed)
   Q_PROPERTY(bool suppressStartupPop READ suppressStartupPop WRITE setSuppressStartupPop NOTIFY changed)
+  Q_PROPERTY(bool separateAudioTracks READ separateAudioTracks WRITE setSeparateAudioTracks NOTIFY changed)
   Q_PROPERTY(int countdown READ countdown WRITE setCountdown NOTIFY changed)
   Q_PROPERTY(QString targetLabel READ targetLabel NOTIFY changed)
   Q_PROPERTY(bool hasTarget READ hasTarget NOTIFY changed)
@@ -116,12 +118,14 @@ public:
   bool micAudio() const { return m_microphone; }
   bool cursor() const { return m_cursor; }
   bool suppressStartupPop() const { return m_suppressStartupPop; }
+  bool separateAudioTracks() const { return m_separateAudioTracks; }
   int countdown() const { return m_countdown; }
   void setMicrophone(int);
   void setDesktopAudio(bool);
   void setMicAudio(bool);
   void setCursor(bool);
   void setSuppressStartupPop(bool);
+  void setSeparateAudioTracks(bool);
   void setCountdown(int);
   QString targetLabel() const;
   bool hasTarget() const { return !m_capture.isEmpty(); }
@@ -219,6 +223,7 @@ private:
       !QStandardPaths::findExecutable("omarchy-shell").isEmpty();
   bool m_desktop = false, m_microphone = false, m_cursor = true, m_full = false;
   bool m_suppressStartupPop = false;
+  bool m_separateAudioTracks = false;
   bool m_frameTimedOut = false;
   bool m_otherRecorder = false;
   bool m_showSetupWhenLoaded = true;
