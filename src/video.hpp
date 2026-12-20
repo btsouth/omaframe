@@ -1,6 +1,8 @@
 #pragma once
+#include "arec-export.hpp"
 #include "marks.hpp"
 #include "pointer-telemetry.hpp"
+#include <QFuture>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -62,6 +64,19 @@ class Video : public QObject {
   Q_PROPERTY(QString savedSummary READ savedSummary NOTIFY changed)
   Q_PROPERTY(QString gifPath READ gifPath NOTIFY changed)
   Q_PROPERTY(QString gifSummary READ gifSummary NOTIFY changed)
+  Q_PROPERTY(QString arecPath READ arecPath NOTIFY changed)
+  Q_PROPERTY(QString arecDir READ arecDir NOTIFY changed)
+  Q_PROPERTY(QString arecSummary READ arecSummary NOTIFY changed)
+  Q_PROPERTY(int arecSecretCount READ arecSecretCount NOTIFY changed)
+  Q_PROPERTY(int arecTotalSecrets READ arecTotalSecrets NOTIFY changed)
+  Q_PROPERTY(QVariantList arecSecretHits READ arecSecretHits NOTIFY changed)
+  Q_PROPERTY(bool arecOcrComplete READ arecOcrComplete NOTIFY changed)
+  Q_PROPERTY(bool arecAutoCopied READ arecAutoCopied NOTIFY changed)
+  Q_PROPERTY(QString arecTranscriptStatus READ arecTranscriptStatus NOTIFY changed)
+  Q_PROPERTY(bool hasLocalStt READ hasLocalStt NOTIFY changed)
+  Q_PROPERTY(QString localSttName READ localSttName NOTIFY changed)
+  Q_PROPERTY(bool canTranscribeAudio READ canTranscribeAudio NOTIFY changed)
+  Q_PROPERTY(QString transcribeAudioLabel READ transcribeAudioLabel NOTIFY changed)
   /** Blur and redaction marks over the video, saved into the exported clip. */
   Q_PROPERTY(MarkDocument *marks READ marks CONSTANT)
   /** The video's frame size in pixels. */
@@ -133,6 +148,19 @@ public:
   QString savedSummary() const { return m_savedSummary; }
   QString gifPath() const { return m_gifSaved; }
   QString gifSummary() const { return m_gifSummary; }
+  QString arecPath() const { return m_arecPath; }
+  QString arecDir() const { return m_arecDir; }
+  QString arecSummary() const { return m_arecSummary; }
+  int arecSecretCount() const { return m_arecSecretCount; }
+  int arecTotalSecrets() const { return m_arecTotalSecrets; }
+  QVariantList arecSecretHits() const { return m_arecSecretHits; }
+  bool arecOcrComplete() const { return m_arecOcrComplete; }
+  bool arecAutoCopied() const { return m_arecAutoCopied; }
+  QString arecTranscriptStatus() const { return m_arecTranscriptStatus; }
+  bool hasLocalStt() const { return m_localStt.available; }
+  QString localSttName() const { return m_localStt.backend; }
+  bool canTranscribeAudio() const;
+  QString transcribeAudioLabel() const;
   MarkDocument *marks() { return &m_marks; }
   QSize frameSize() const { return m_frameSize; }
   QVariantList overlays() const { return m_overlays; }
@@ -209,6 +237,15 @@ public:
                              const QVariantList &removedRanges);
   Q_INVOKABLE bool copyGif();
   Q_INVOKABLE void revealGif();
+  Q_INVOKABLE void exportArec(double start, double end, bool mute,
+                              const QVariantList &removedRanges,
+                              bool includeTranscript,
+                              const QString &signature = {});
+  Q_INVOKABLE void refreshLocalStt();
+  Q_INVOKABLE void checkArecExists();
+  Q_INVOKABLE bool copyArecPath();
+  Q_INVOKABLE bool copyArecPrompt();
+  Q_INVOKABLE void revealArec();
   Q_INVOKABLE void keepOriginal();
   /** Ends recording review; the recording and any edit are already saved. */
   Q_INVOKABLE void finish();
@@ -227,6 +264,7 @@ signals:
   void opening();
   void exported(const QUrl &file);
   void gifExported(const QUrl &file);
+  void arecExported(const QUrl &file, const QString &signature);
   void exportFailed();
   void originalAccepted(const QUrl &file);
   void overlaysChanged();
@@ -249,6 +287,8 @@ private:
                       const QVariantList &removedRanges, bool gif,
                       double bitrateScale = 1.0);
   bool copyPath(const QString &path);
+  bool copyPlainTextAsync(const QString &text, const QString &successMessage);
+  void cancelClipboardProcess();
   void makeThumbnails();
   void renderOverlays();
   void renderFramePreview();
@@ -273,6 +313,8 @@ private:
   QString m_framePreviewKey;
   int m_sourceGeneration = 0;
   double m_videoStartTime = 0.0;
+  double m_formatStartTime = 0.0;
+  int m_videoStreamIndex = 0;
   bool m_frameEnabled = false;
   int m_frameStyle = 2;
   int m_frameAspect = 0;
@@ -339,6 +381,27 @@ private:
   bool m_gifExport = false;
   QString m_savedSummary;
   QString m_gifSaved, m_gifSummary;
+  struct TrackedArecFile {
+    QString relPath;
+    quint64 dev = 0;
+    quint64 ino = 0;
+  };
+  QString m_arecPath, m_arecDir, m_arecSummary, m_arecTranscriptStatus;
+  QString m_lastFlaggedArecDir;
+  QVector<TrackedArecFile> m_lastFlaggedArecFiles;
+  quint64 m_lastFlaggedArecDev = 0;
+  quint64 m_lastFlaggedArecIno = 0;
+  quint64 m_lastFlaggedFramesDev = 0;
+  quint64 m_lastFlaggedFramesIno = 0;
+  int m_arecSecretCount = 0;
+  int m_arecTotalSecrets = 0;
+  QVariantList m_arecSecretHits;
+  bool m_arecOcrComplete = false;
+  bool m_arecAutoCopied = false;
+  ArecExport::LocalSttInfo m_localStt;
+  std::shared_ptr<std::atomic_bool> m_arecCancel;
+  QFuture<ArecExport::Result> m_arecFuture;
+  QProcess *m_clipboardProcess = nullptr;
   int m_audioTracks = 0;
   QProcess m_encoder;
   QByteArray m_progressBuffer;

@@ -42,13 +42,20 @@ ApplicationWindow {
     property string tool: "select"
     property string savedSignature: ""
     property string gifSignature: ""
+    property string arecSignature: ""
+    property bool arecIncludeTranscript: true
+    function currentArecSignature() {
+        return videoPane.signature + "|bal:" + video.voiceBalance.toFixed(2)
+            + "|dir:" + video.outputDirectory
+            + "|ai:" + ((root.arecIncludeTranscript && video.canTranscribeAudio && !videoPane.muted) ? "1" : "0");
+    }
     property bool closingApproved: false
     readonly property bool videoLoaded: videoMode && video.source.toString().length > 0
     readonly property bool videoUnchanged: videoLoaded && !video.edited
     readonly property bool videoSavedCurrent: videoLoaded && video.savedName.length > 0 && savedSignature === videoPane.signature
     readonly property bool typing: markCanvas.typing || videoPane.typing
     readonly property bool adjustingControl: root.activeFocusItem instanceof Slider || root.activeFocusItem instanceof ComboBox
-    property bool shortcutsAllowed: !markCanvas.dragging && !imageStyle.opened && !root.adjustingControl && !root.working && !historyPane.popupOpen && !gifMenu.opened && !videoPane.popupOpen && !leaveDialog.opened && !openDialog.visible && !imageFolderDialog.visible && !videoFolderDialog.visible && !originalsDialog.opened && !draftDeleteDialog.opened && !captureMenu.opened && !settingsPopup.opened && !aspectChoice.popup.visible && !typing
+    property bool shortcutsAllowed: !markCanvas.dragging && !imageStyle.opened && !root.adjustingControl && !root.working && !historyPane.popupOpen && !gifMenu.opened && !aiMenu.opened && !videoPane.popupOpen && !leaveDialog.opened && !openDialog.visible && !imageFolderDialog.visible && !videoFolderDialog.visible && !originalsDialog.opened && !draftDeleteDialog.opened && !captureMenu.opened && !settingsPopup.opened && !aspectChoice.popup.visible && !typing
     property bool working: navigation.saving || studio.busy || video.busy || (recorder.active && !studio.quickMode)
     property string operationStatus: ""
     property string currentStatus: operationStatus || (videoMode ? video.status : studio.status)
@@ -73,6 +80,7 @@ ApplicationWindow {
         captureMenu.close();
         settingsPopup.close();
         gifMenu.close();
+        aiMenu.close();
         imageStyle.close();
         videoPane.closeStylePanel();
         openDialog.close();
@@ -242,8 +250,16 @@ ApplicationWindow {
             root.editing = false;
             root.recordingReview = false;
         }
-        function onLoaded() { root.savedSignature = video.savedSignature; root.gifSignature = ""; }
+        function onLoaded() { root.savedSignature = video.savedSignature; root.gifSignature = ""; root.arecSignature = ""; }
         function onGifExported() { root.gifSignature = videoPane.signature; gifMenu.open(); }
+        function onArecExported(file, signature) {
+            root.arecSignature = signature;
+            const isCurrent = signature.length > 0 && signature === root.currentArecSignature();
+            if (isCurrent && video.arecSecretCount === 0 && video.arecOcrComplete) {
+                video.copyArecPath();
+            }
+            aiMenu.open();
+        }
         function onExported() {
             root.savedSignature = videoPane.signature;
             video.recordSavedSignature(videoPane.signature);
@@ -1729,6 +1745,7 @@ ApplicationWindow {
             property bool typing: item ? item.typing : false
             property bool popupOpen: item ? item.popupOpen : false
             function pause() { if (item) item.pause() }
+            function seek(seconds) { if (item) item.seek(seconds) }
             function commitText() { if (item) item.commitText() }
             function syncDraft() { if (item) item.syncDraft() }
             function closeStylePanel() { if (item) item.closeStylePanel() }
@@ -1817,16 +1834,196 @@ ApplicationWindow {
                     onClicked: root.videoMode ? (root.videoSavedCurrent ? video.revealSaved() : video.revealSource()) : studio.revealSaved()
                 }
                 StudioButton {
+                    id: aiButton
+                    objectName: "editorAiButton"
+                    visible: root.videoLoaded
+                    text: root.narrow ? "AI" : "Export for AI"
+                    quiet: true
+                    enabled: !root.working
+                    hint: "Save an AREC 1.4 bundle (redacted keyframe JPEGs, cursor track, and optional local transcript) for coding agents"
+                    onClicked: aiMenu.opened ? aiMenu.close() : aiMenu.open()
+                    Popup {
+                        id: aiMenu
+                        x: Math.max(-aiButton.x + 12, parent.width - width)
+                        y: -height - 8
+                        width: 344; padding: 16; modal: true; focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                        onOpened: {
+                            video.refreshLocalStt();
+                            video.checkArecExists();
+                            if (aiMenu.current && (video.arecSecretCount > 0 || !video.arecOcrComplete))
+                                aiShowFolderButton.forceActiveFocus();
+                            else
+                                aiAction.forceActiveFocus();
+                        }
+                        readonly property bool current: video.arecPath.length > 0 && root.arecSignature === root.currentArecSignature()
+                        readonly property bool needsReview: aiMenu.current && (video.arecSecretCount > 0 || !video.arecOcrComplete)
+                        background: Rectangle { color: theme.alpha(theme.background, 1); radius: theme.radius; border.width: 2; border.color: theme.frame }
+                        contentItem: ColumnLayout {
+                            spacing: 10
+                            Text { text: "Export for AI"; color: theme.text; font.pixelSize: 15; font.weight: Font.Medium }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Writes an AREC 1.4 folder with redacted keyframe JPEGs, cursor telemetry, and optional local voice transcript."
+                                color: theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                visible: video.canTranscribeAudio && !videoPane.muted
+                                StudioButton {
+                                    objectName: "aiTranscriptToggle"
+                                    text: root.arecIncludeTranscript ? "On" : "Off"
+                                    quiet: !root.arecIncludeTranscript
+                                    primary: root.arecIncludeTranscript
+                                    implicitHeight: 28
+                                    padding: 8
+                                    font.pixelSize: 11
+                                    enabled: !root.working
+                                    onClicked: root.arecIncludeTranscript = !root.arecIncludeTranscript
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: video.transcribeAudioLabel
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: video.audioTracks > 0 && video.hasLocalStt && (videoPane.muted || !video.canTranscribeAudio)
+                                text: videoPane.muted ? "Clip audio is muted; export will not include a voice transcript."
+                                                      : "Microphone track is muted by voice balance; export will not include a voice transcript."
+                                color: theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: video.audioTracks > 0 && !videoPane.muted && !video.hasLocalStt
+                                text: "No local Whisper model found. Install voxtype or whisper-cli with a local ggml model to add transcripts."
+                                color: theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                visible: aiMenu.current
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Saved " + video.arecDir.split("/").pop()
+                                    color: theme.selectedText; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: video.arecSummary + (video.arecTranscriptStatus.length && video.arecTranscriptStatus !== "No transcript" ? "\n" + video.arecTranscriptStatus : "")
+                                    color: theme.selectedText; font.pixelSize: 11; wrapMode: Text.Wrap
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: aiMenu.current && video.arecAutoCopied && !aiMenu.needsReview
+                                text: "Path copied to clipboard. Paste it into your agent."
+                                color: theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: aiMenu.current && video.arecSecretCount > 0
+                                text: "Possible secrets spotted (" + video.arecTotalSecrets + ") in " + video.arecSecretCount + (video.arecSecretCount === 1 ? " frame. " : " frames. ") + "Jump to a frame below, add blur or redaction, and re-export."
+                                color: theme.urgent; font.pixelSize: 12; wrapMode: Text.Wrap
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                visible: aiMenu.current && video.arecSecretHits.length > 0
+                                Repeater {
+                                    model: video.arecSecretHits
+                                    StudioButton {
+                                        text: modelData.label
+                                        quiet: true
+                                        implicitHeight: 26
+                                        padding: 6
+                                        font.pixelSize: 11
+                                        hint: "Jump playhead to " + modelData.label + " to redact"
+                                        onClicked: {
+                                            videoPane.pause();
+                                            videoPane.seek(modelData.sourceSec);
+                                            aiMenu.close();
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: aiMenu.current && video.arecSecretCount === 0 && !video.arecOcrComplete
+                                text: "Automatic secret scan did not finish on all frames. Review frames before sharing."
+                                color: theme.urgent; font.pixelSize: 12; wrapMode: Text.Wrap
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                visible: aiMenu.current
+                                spacing: 8
+                                StudioButton {
+                                    id: aiShowFolderButton
+                                    text: "Show folder"
+                                    glyph: "folder"
+                                    quiet: true
+                                    enabled: !root.working
+                                    onClicked: video.revealArec()
+                                }
+                                StudioButton {
+                                    text: aiMenu.needsReview ? "Copy prompt anyway" : "Copy with prompt"
+                                    quiet: true
+                                    enabled: !root.working
+                                    onClicked: { if (video.copyArecPrompt()) aiMenu.close(); }
+                                }
+                                StudioButton {
+                                    text: "Re-export"
+                                    quiet: true
+                                    enabled: !root.working && videoPane.outputDuration >= 0.1
+                                    onClicked: {
+                                        videoPane.commitText();
+                                        videoPane.pause();
+                                        const sig = root.currentArecSignature();
+                                        aiMenu.close();
+                                        video.exportArec(videoPane.clipStart, videoPane.clipEnd, videoPane.muted, videoPane.cuts, root.arecIncludeTranscript, sig);
+                                    }
+                                }
+                            }
+                            StudioButton {
+                                id: aiAction
+                                objectName: "aiExportAction"
+                                Layout.fillWidth: true
+                                text: root.working ? "Exporting…" : aiMenu.current ? (aiMenu.needsReview ? "Copy path anyway" : video.arecAutoCopied ? "Copy path again" : "Copy path") : "Export for AI"
+                                primary: !aiMenu.needsReview
+                                quiet: aiMenu.needsReview
+                                enabled: !root.working && videoPane.outputDuration >= 0.1
+                                Keys.onReturnPressed: if (enabled) clicked()
+                                Keys.onEnterPressed: if (enabled) clicked()
+                                onClicked: {
+                                    if (aiMenu.current) {
+                                        if (video.copyArecPath()) aiMenu.close();
+                                        return;
+                                    }
+                                    videoPane.commitText();
+                                    videoPane.pause();
+                                    const sig = root.currentArecSignature();
+                                    aiMenu.close();
+                                    video.exportArec(videoPane.clipStart, videoPane.clipEnd, videoPane.muted, videoPane.cuts, root.arecIncludeTranscript, sig);
+                                }
+                            }
+                        }
+                    }
+                }
+                StudioButton {
                     id: gifButton
                     visible: root.videoLoaded
-                    text: "Export GIF"
+                    text: root.narrow ? "GIF" : "Export GIF"
                     quiet: true
                     enabled: !root.working
                     hint: "Save a looping GIF of this clip, with your edits and no sound"
                     onClicked: gifMenu.opened ? gifMenu.close() : gifMenu.open()
                     Popup {
                         id: gifMenu
-                        x: parent.width - width
+                        x: Math.max(-gifButton.x + 12, parent.width - width)
                         y: -height - 8
                         width: 280; padding: 16; modal: true; focus: true
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -1851,7 +2048,7 @@ ApplicationWindow {
                             Text {
                                 Layout.fillWidth: true; visible: gifMenu.current
                                 text: "Saved " + video.gifPath.split("/").pop() + "\n" + video.gifSummary
-                                color: theme.selectedText; font.pixelSize: 12; wrapMode: Text.Wrap
+                                color: theme.selectedText; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
                             }
                             RowLayout {
                                 visible: gifMenu.current
@@ -1863,6 +2060,8 @@ ApplicationWindow {
                                 text: root.working ? "Exporting…" : gifMenu.current ? "Copy GIF" : "Export GIF"
                                 primary: true
                                 enabled: !root.working && videoPane.outputDuration >= 0.1 && videoPane.outputDuration <= 30.000001
+                                Keys.onReturnPressed: if (enabled) clicked()
+                                Keys.onEnterPressed: if (enabled) clicked()
                                 onClicked: {
                                     if (gifMenu.current) {
                                         if (video.copyGif()) gifMenu.close();
