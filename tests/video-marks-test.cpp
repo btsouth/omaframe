@@ -1005,12 +1005,31 @@ private slots:
     video.open(QUrl::fromLocalFile(dual));
     QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
     QVERIFY(video.hasDualAudio());
+    // Dual-track clips expose edited() so the UI exports a mixed clip rather
+    // than copying the raw 2-track file, while opening an untouched original
+    // must NOT write or delete an existing draft.
     QVERIFY(video.edited());
+    const int beforeDrafts = video.drafts().size();
+    video.setEditState({{"clipStart", 0.0},
+                        {"clipEnd", 4.0},
+                        {"muted", false},
+                        {"cuts", QVariantList{}},
+                        {"signature", "untouched-dual"}});
+    QVERIFY(video.saveDraftNow());
+    QCOMPARE(video.drafts().size(), beforeDrafts);
     QTRY_COMPARE_WITH_TIMEOUT(video.waveform().size(), 160, 12000);
     QTRY_VERIFY_WITH_TIMEOUT(video.playbackSource() != video.source(), 15000);
 
-    // Silence detection finds the 2s silent gap on the mic track.
+    // At center balance, desktop tone plays through the mic's silent gap so
+    // mixed silence detection must not cut desktop audio.
     QSignalSpy silenceSpy(&video, &Video::silencesSuggested);
+    video.detectSilences();
+    QTRY_VERIFY_WITH_TIMEOUT(!video.detectingSilences(), 15000);
+    QCOMPARE(silenceSpy.count(), 0);
+
+    // At voice-only balance (+1.0), mixed silence detection finds the 2s gap.
+    video.setVoiceBalance(1.0);
+    QVERIFY(video.edited());
     video.detectSilences();
     QTRY_COMPARE_WITH_TIMEOUT(silenceSpy.count(), 1, 15000);
     const QVariantList ranges = silenceSpy.first().first().toList();
@@ -1032,6 +1051,77 @@ private slots:
     const auto audioLines =
         probe.readAllStandardOutput().trimmed().split('\n');
     QCOMPARE(audioLines.size(), 1);
+
+    // Saving a draft with mic excluded (-1.0) and removing .audio.json must
+    // still preserve dualAudio role and mic exclusion on reopen.
+    video.setVoiceBalance(-1.0);
+    video.setEditState({{"clipStart", 0.0},
+                        {"clipEnd", 4.0},
+                        {"muted", false},
+                        {"cuts", QVariantList{}},
+                        {"signature", "sig-mic-excluded"}});
+    QVERIFY(video.saveDraftNow());
+    const QString draftId = QString::fromLatin1(
+        QCryptographicHash::hash(QUrl::fromLocalFile(dual).toEncoded(),
+                                 QCryptographicHash::Sha256)
+            .toHex());
+    QVERIFY(QFile::remove(dual + ".audio.json"));
+    Video reopened;
+    reopened.resumeDraft(draftId);
+    QTRY_VERIFY_WITH_TIMEOUT(!reopened.busy(), 12000);
+    QVERIFY(reopened.hasDualAudio());
+    QCOMPARE(reopened.voiceBalance(), -1.0);
+
+    // Opening the untouched original directly must NOT delete the saved draft.
+    Video untouched;
+    untouched.open(QUrl::fromLocalFile(dual));
+    QTRY_VERIFY_WITH_TIMEOUT(!untouched.busy(), 12000);
+    untouched.setEditState({{"clipStart", 0.0},
+                            {"clipEnd", 4.0},
+                            {"muted", false},
+                            {"cuts", QVariantList{}},
+                            {"signature", "untouched-reopen"}});
+    QVERIFY(untouched.saveDraftNow());
+    QCOMPARE(untouched.drafts().size(), beforeDrafts + 1);
+  }
+  void pointerTelemetryHandlesSegmentsMalformedJsonAndFilters() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    // Out-of-range JSON timestamp (1e100) must be rejected without UB.
+    const QString bad = temp.filePath("bad.pointer.json");
+    QFile f(bad);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(R"({"version":1,"samples":[[1e100,5000,5000],[500,5000,5000]]})");
+    f.close();
+    const PointerTelemetry::Track loaded = PointerTelemetry::load(bad);
+    QCOMPARE(loaded.samples.size(), 1);
+    QCOMPARE(loaded.samples.first().tMs, qint64(500));
+
+    // Segment boundary breaks a cluster even when timestamps are close.
+    PointerTelemetry::Track segmented;
+    segmented.samples = {
+        {100, 0.3, 0.3, 0},
+        {500, 0.31, 0.3, 0},
+        {800, 0.3, 0.31, 1},
+        {1400, 0.3, 0.3, 1},
+    };
+    QVERIFY(PointerTelemetry::suggestZooms(segmented, 3.0).isEmpty());
+
+    // Filter excludes dwells outside crop/trim/cuts and avoids duplicating existing zooms.
+    PointerTelemetry::Track dense;
+    for (int i = 0; i < 1000; ++i)
+      dense.samples.append({500, 0.2, 0.2, 0}); // 1000 identical timestamps (linear O(N))
+    for (int t = 1000; t <= 2600; t += 200)
+      dense.samples.append({t, 0.2, 0.2, 0});
+    PointerTelemetry::SuggestFilter cropOut;
+    cropOut.crop = QRectF(0.5, 0.5, 0.5, 0.5);
+    QVERIFY(PointerTelemetry::suggestZooms(dense, 4.0, cropOut).isEmpty());
+
+    PointerTelemetry::SuggestFilter full;
+    const auto first = PointerTelemetry::suggestZooms(dense, 4.0, full);
+    QCOMPARE(first.size(), 1);
+    full.existingZooms.append({first.first().start, first.first().end});
+    QVERIFY(PointerTelemetry::suggestZooms(dense, 4.0, full).isEmpty());
   }
   void ninetyFiveZoomRegionsExportWithBalancedTreeAndCroppedZoomIsIgnored() {
     QTemporaryDir temp;

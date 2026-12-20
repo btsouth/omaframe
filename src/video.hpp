@@ -239,6 +239,9 @@ private:
   enum class AudioPolicy { PreserveTracks, MixToStereo, Muted };
   AudioPolicy exportAudioPolicy(bool mute) const;
   void readAudioRoles();
+  void cancelAudioProxy();
+  void cancelWaveform();
+  void cancelSilenceDetect();
   void makeWaveform();
   void scheduleAudioProxy();
   void rebuildAudioProxy();
@@ -258,6 +261,7 @@ private:
   void restorePendingDraft();
   void readCameraTrack();
   bool validEditState(const QVariantMap &state) const;
+  bool hasDraftEdits() const;
   QTimer m_draftTimer;
   QVariantMap m_editState, m_pendingDraft;
   QVariantMap m_cameraLayout{{"visible", false},
@@ -284,6 +288,11 @@ private:
   QTimer m_audioProxyTimer;
   std::unique_ptr<QTemporaryDir> m_audioProxyDir;
   QUrl m_audioProxy;
+  QString m_audioProxyFile;
+  QProcess *m_audioProxyProcess = nullptr;
+  QProcess *m_waveformProcess = nullptr;
+  QProcess *m_silenceProcess = nullptr;
+  int m_audioProxySlot = 0;
   int m_audioProxyGen = 0;
   int m_waveformGen = 0;
   int m_silenceGen = 0;
@@ -297,6 +306,7 @@ private:
   bool m_startupScanned = false;
   QString m_draftId, m_draftSignature, m_savedSignature;
   bool m_draftDeleted = false;
+  bool m_draftOwned = false;
   qint64 m_sourceSize = 0, m_sourceModified = 0;
   QUrl m_cameraSource;
   QString m_cameraWarning;

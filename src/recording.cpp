@@ -256,6 +256,8 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
   m_suppressStartupPop = s.value("record/suppressStartupPop", false).toBool();
   m_separateAudioTracks =
       s.value("record/separateAudioTracks", false).toBool();
+  m_recordPointerTelemetry =
+      s.value("record/pointerTelemetry", true).toBool();
   m_countdown = std::clamp(s.value("record/countdown", 3).toInt(), 0, 5);
   m_preferredMic = s.value("record/micSource").toString();
   // If Omaframe itself dies, ask the recorder to finish its file instead of
@@ -358,33 +360,39 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
       clock_gettime(CLOCK_MONOTONIC, &now);
       const qint64 lag =
           (now.tv_sec * 1000000LL + now.tv_nsec / 1000 - firstFrameUs) / 1000;
-      m_recordedMs = lag >= 0 && lag < 1000 ? lag : 0;
+      // Validate first-frame offset against the actual elapsed launch window
+      // so legitimate startup delays over 1 second stay calibrated.
+      const qint64 maxWindow =
+          std::max<qint64>(2000, m_clock.isValid() ? m_clock.elapsed() + 2000 : 12000);
+      m_recordedMs = lag >= 0 && lag <= maxWindow ? lag : 0;
       m_clock.restart();
-      auto recordedClock = [this] {
-        return m_state == "recording" ? m_recordedMs + m_clock.elapsed()
-                                      : qint64(-1);
-      };
-      // Record cursor positions on the same pause-aware clock for smart zoom
-      // suggestions in review. Fails silently if unsupported by compositor.
-      QSize monitorSize;
-      QRectF normRegion(0, 0, 1, 1);
-      for (const auto &d : m_displays) {
-        if (d.name == m_screen) {
-          monitorSize = d.bounds.size();
-          if (!m_full && !m_capture.isEmpty() && d.bounds.width() > 0 &&
-              d.bounds.height() > 0) {
-            normRegion = QRectF(
-                double(m_capture.x() - d.bounds.x()) / d.bounds.width(),
-                double(m_capture.y() - d.bounds.y()) / d.bounds.height(),
-                double(m_capture.width()) / d.bounds.width(),
-                double(m_capture.height()) / d.bounds.height())
-                             .intersected(QRectF(0, 0, 1, 1));
+      m_sharedClock->start(m_recordedMs);
+      auto sharedClock = m_sharedClock;
+      auto recordedClock = [sharedClock] { return sharedClock->nowMs(); };
+      // Record cursor positions on the same thread-safe pause-aware clock for
+      // smart zoom suggestions in review. Fails silently if unsupported.
+      if (m_recordPointerTelemetry) {
+        QSize physicalSize;
+        QRectF normRegion(0, 0, 1, 1);
+        for (const auto &d : m_displays) {
+          if (d.name == m_screen) {
+            physicalSize =
+                d.physicalSize.isEmpty() ? d.bounds.size() : d.physicalSize;
+            if (!m_full && !m_capture.isEmpty() && d.bounds.width() > 0 &&
+                d.bounds.height() > 0) {
+              normRegion = QRectF(
+                  double(m_capture.x() - d.bounds.x()) / d.bounds.width(),
+                  double(m_capture.y() - d.bounds.y()) / d.bounds.height(),
+                  double(m_capture.width()) / d.bounds.width(),
+                  double(m_capture.height()) / d.bounds.height())
+                               .intersected(QRectF(0, 0, 1, 1));
+            }
+            break;
           }
-          break;
         }
+        m_pointer.start(m_path + ".pointer.json", m_screen, normRegion,
+                        physicalSize, recordedClock);
       }
-      m_pointer.start(m_path + ".pointer.json", m_screen, normRegion,
-                      monitorSize, recordedClock);
       if (m_webcam.enabled() &&
           !m_webcam.startTrack(m_path + "-webcam.mp4", recordedClock)) {
         m_cameraWarning = "The camera was unavailable when recording started. "
@@ -482,6 +490,8 @@ OPTION(setSuppressStartupPop, bool, m_suppressStartupPop,
        "record/suppressStartupPop")
 OPTION(setSeparateAudioTracks, bool, m_separateAudioTracks,
        "record/separateAudioTracks")
+OPTION(setRecordPointerTelemetry, bool, m_recordPointerTelemetry,
+       "record/pointerTelemetry")
 void Recorder::setMicrophone(int i) {
   if (!active() && i >= 0 && i < m_mics.size()) {
     m_mic = i;
@@ -684,7 +694,8 @@ void Recorder::prepare(bool showSetup) {
         if (reserved.size() == 4)
           margins = QMargins(reserved[0].toInt(), reserved[1].toInt(),
                              reserved[2].toInt(), reserved[3].toInt());
-        r.displays.append({o.value("name").toString(), bounds, {}, {}, margins});
+        r.displays.append({o.value("name").toString(), bounds, {}, {}, margins,
+                           QSize(w, h)});
         infos.append({o.value("name").toString(), o.value("make").toString(),
                       o.value("model").toString(), bounds, QSize(w, h)});
       }
@@ -944,9 +955,9 @@ void Recorder::launch() {
           return;
         }
         m_clock.start();
-        const bool dualTracks = m_separateAudioTracks &&
-                                !m_audioSession.sound.isEmpty() &&
-                                !m_audioSession.mic.isEmpty();
+        bool dualTracks = m_separateAudioTracks &&
+                          !m_audioSession.sound.isEmpty() &&
+                          !m_audioSession.mic.isEmpty();
         if (dualTracks) {
           QSaveFile audioMeta(m_path + ".audio.json");
           const QByteArray bytes =
@@ -954,11 +965,19 @@ void Recorder::launch() {
                                 {"version", 1},
                                 {"tracks", QJsonArray{"desktop", "mic"}}})
                   .toJson(QJsonDocument::Compact);
-          if (audioMeta.open(QIODevice::WriteOnly) &&
-              audioMeta.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
-              audioMeta.write(bytes) == bytes.size())
-            audioMeta.commit();
+          if (!audioMeta.open(QIODevice::WriteOnly) ||
+              !audioMeta.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+              audioMeta.write(bytes) != bytes.size() || !audioMeta.commit()) {
+            // Fall back to merged single-track audio rather than launching a
+            // metadata-less dual-track clip whose tracks cannot be mixed.
+            dualTracks = false;
+            m_status = "Starting recording (merged audio; could not write track metadata)…";
+          }
         }
+        const bool hasDesktop = !m_audioSession.sound.isEmpty();
+        const bool hasMic = !m_audioSession.mic.isEmpty();
+        m_expectedAudioTracks =
+            dualTracks ? 2 : ((hasDesktop || hasMic) ? 1 : 0);
         const auto [program, arguments] = Recording::recorderCommand(
             Recording::arguments(m_target, m_path, m_audioSession, m_cursor,
                                  dualTracks) +
@@ -1049,6 +1068,7 @@ void Recorder::launch() {
   }));
 }
 void Recorder::freezeClock() {
+  m_sharedClock->pause();
   if (m_clock.isValid()) {
     m_recordedMs += m_clock.elapsed();
     m_clock.invalidate();
@@ -1084,6 +1104,7 @@ void Recorder::finishPause(bool success, const QString &error, bool uncertain) {
       m_status = "Paused";
     } else {
       m_clock.start();
+      m_sharedClock->resume();
       m_tick.start();
       m_state = "recording";
       m_status = "Recording";
@@ -1126,25 +1147,33 @@ void Recorder::stop() {
   if (m_state != "recording" && m_state != "paused" && m_state != "starting")
     return;
   finishPause(false);
-  m_pointer.stop();
-  m_webcam.finishTrack();
   freezeClock();
   m_state = "stopping";
   m_status = "Finishing and checking your recording…";
   m_startupCheck.stop();
   m_tick.stop();
-  emit changed();
-  // Let our child finish the container before offering a manual force-stop.
+  // Signal GSR FIRST so screen capture halts immediately rather than waiting
+  // on pointer telemetry or webcam disk flushes.
   if (m_process.processId() > 0) {
     ::kill(static_cast<pid_t>(m_process.processId()), SIGINT);
     m_stopTimeout.start();
   }
+  m_pointer.requestStop();
+  m_webcam.finishTrack();
+  emit changed();
 }
 /** Removes a recording that holds no usable video, so a failed start does
- *  not leave an unplayable file behind. */
+ *  not leave an unplayable file or orphaned sidecars behind. */
 static bool discardEmpty(const QString &path) {
   const QFileInfo info(path);
-  return info.exists() && info.size() < 64 * 1024 && QFile::remove(path);
+  const bool removed =
+      info.exists() && info.size() < 64 * 1024 && QFile::remove(path);
+  if (removed || !info.exists()) {
+    QFile::remove(path + ".audio.json");
+    QFile::remove(path + ".pointer.json");
+    QFile::remove(path + ".ts");
+  }
+  return removed;
 }
 void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
   m_stopTimeout.stop();
@@ -1190,6 +1219,7 @@ void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
   const auto path = m_path;
   const bool suppressStartupPop = m_suppressStartupPop;
   const bool frameTimedOut = m_frameTimedOut;
+  const int expectedAudio = m_expectedAudioTracks;
   connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
     const QString error = watcher->result();
     watcher->deleteLater();
@@ -1200,7 +1230,8 @@ void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
     m_screenReady = true;
     completeWhenCameraReady();
   });
-  watcher->setFuture(QtConcurrent::run([path, suppressStartupPop, frameTimedOut] {
+  watcher->setFuture(QtConcurrent::run(
+      [path, suppressStartupPop, frameTimedOut, expectedAudio] {
     const auto data =
         QJsonDocument::fromJson(
             command("ffprobe",
@@ -1208,12 +1239,14 @@ void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
                      "-show_entries", "format=duration", "-of", "json", path},
                     10000))
             .object();
-    bool video = false, audio = false;
+    bool video = false;
+    int audioCount = 0;
     for (auto stream : data.value("streams").toArray()) {
       const auto type = stream.toObject().value("codec_type").toString();
       video |= type == "video";
-      audio |= type == "audio";
+      audioCount += (type == "audio");
     }
+    const bool audio = audioCount > 0;
     if (!video || data.value("format")
                           .toObject()
                           .value("duration")
@@ -1224,6 +1257,12 @@ void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
                   ? QString("No video frame arrived within 12 seconds.")
                   : QString("The recorder stopped without a readable video.")) +
              (discarded ? " No file was kept." : QString());
+    }
+    if (expectedAudio > 0 && audioCount < expectedAudio) {
+      return expectedAudio == 2
+                 ? QString("The recording is missing one of its requested "
+                           "audio tracks (%1 of 2 present).").arg(audioCount)
+                 : QString("The recording is missing its requested audio track.");
     }
     QProcess decode;
     decode.start("ffmpeg", {"-hide_banner", "-loglevel", "error", "-xerror",
@@ -1299,6 +1338,8 @@ void Recorder::completeWhenCameraReady() {
   emit completed(QUrl::fromLocalFile(m_path));
 }
 void Recorder::fail(const QString &message) {
+  m_sharedClock->pause();
+  m_pointer.stop();
   m_webcam.finishTrack();
 
   ++m_generation;

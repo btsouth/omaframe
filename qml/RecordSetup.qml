@@ -166,6 +166,22 @@ Window {
                         checked: recorder.separateAudioTracks
                         onToggled: recorder.separateAudioTracks = checked
                     }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: recorder.desktopAudio && recorder.micAudio && recorder.separateAudioTracks
+                        text: "Raw clips play desktop audio only until mixed and exported in Omaframe."
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    RecordToggle {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Record pointer path for smart zoom suggestions"
+                        checked: recorder.recordPointerTelemetry
+                        onToggled: recorder.recordPointerTelemetry = checked
+                    }
                     Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
                     RecordToggle {
                         Layout.fillWidth: true; Layout.minimumWidth: 0

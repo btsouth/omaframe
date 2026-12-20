@@ -127,12 +127,17 @@ QString Recording::publishPart(const QString &part, const QString &final,
     QFile::remove(part + ".ts");
     return destination;
   }
-  bool movedCamera = false, movedSidecar = false;
+  bool movedCamera = false, movedSidecar = false, movedPointer = false,
+       movedAudio = false;
   auto rollback = [&] {
     if (movedCamera)
       renameFile(newCamera, camera);
     if (movedSidecar)
       QFile::remove(newSidecar);
+    if (movedPointer)
+      renameFile(newPointer, pointer);
+    if (movedAudio)
+      renameFile(newAudio, audio);
   };
   if (QFileInfo::exists(camera)) {
     if (QFileInfo(camera).isSymLink() || !renameFile(camera, newCamera))
@@ -174,16 +179,28 @@ QString Recording::publishPart(const QString &part, const QString &final,
     }
     movedSidecar = true;
   }
+  // Stage pointer and audio sidecars BEFORE publishing the final MP4 so a
+  // rename failure or crash never leaves the published MP4 without metadata.
+  if (QFileInfo::exists(pointer)) {
+    if (QFileInfo(pointer).isSymLink() || !renameFile(pointer, newPointer)) {
+      rollback();
+      return {};
+    }
+    movedPointer = true;
+  }
+  if (QFileInfo::exists(audio)) {
+    if (QFileInfo(audio).isSymLink() || !renameFile(audio, newAudio)) {
+      rollback();
+      return {};
+    }
+    movedAudio = true;
+  }
   if (!renameFile(part, destination)) {
     rollback();
     return {};
   }
   if (movedSidecar)
     QFile::remove(sidecar);
-  if (QFileInfo(pointer).isFile() && !QFileInfo(pointer).isSymLink())
-    renameFile(pointer, newPointer);
-  if (QFileInfo(audio).isFile() && !QFileInfo(audio).isSymLink())
-    renameFile(audio, newAudio);
   QFile::remove(part + ".ts");
   return destination;
 }
