@@ -1,5 +1,6 @@
 #pragma once
 #include "marks.hpp"
+#include "pointer-telemetry.hpp"
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -89,6 +90,7 @@ class Video : public QObject {
   /** Target MP4 file size cap in MB (0 = best quality CRF 16, 10 or 25). */
   Q_PROPERTY(int targetSizeMb READ targetSizeMb WRITE setTargetSizeMb NOTIFY changed)
   Q_PROPERTY(bool hasOmacut READ hasOmacut CONSTANT)
+  Q_PROPERTY(bool hasPointerTrack READ hasPointerTrack NOTIFY changed)
   Q_PROPERTY(QVariantMap editState READ editState NOTIFY changed)
   Q_PROPERTY(QVariantList drafts READ drafts NOTIFY draftsChanged)
   Q_PROPERTY(QString draftSignature READ draftSignature NOTIFY changed)
@@ -151,6 +153,10 @@ public:
   /** Returns the normalized visible viewport (0..1 in cropped video space)
    *  at `seconds`, smoothly interpolating any Zoom Region marks. */
   Q_INVOKABLE QRectF zoomViewportAt(double seconds) const;
+  bool hasPointerTrack() const { return m_pointerTrack.valid(); }
+  /** Adds editable Zoom Regions derived from recorded pointer dwell clusters
+   *  in one undoable step. Returns the number of suggestions added. */
+  Q_INVOKABLE int suggestZooms();
   Q_INVOKABLE void grabFrame(double seconds);
   /** Launches Omacut on the exported clip (or source recording). */
   Q_INVOKABLE bool openInOmacut();
@@ -237,6 +243,7 @@ private:
   int m_frameRevision = 0;
   QColor m_adaptiveHue;
   Frame::DesktopBackdrop m_desktopBackdrop;
+  PointerTelemetry::Track m_pointerTrack;
   int m_maxOutputHeight = 0;
   int m_targetSizeMb = 0;
   double m_exportStart = 0, m_exportEnd = 0;

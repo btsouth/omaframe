@@ -490,6 +490,21 @@ void MarkDocument::highlightAreas(const QVector<QRectF> &areas) {
   m_selected = int(m_edits.size()) - 1;
   commit();
 }
+void MarkDocument::addZoomRegions(const QVector<Frame::Edit> &regions) {
+  if (locked() || regions.isEmpty())
+    return;
+  const qsizetype room = MaxEdits - m_edits.size();
+  if (room <= 0) {
+    emit message("This clip has reached the 100-edit limit.");
+    return;
+  }
+  saveHistory();
+  const qsizetype count = std::min(room, regions.size());
+  for (qsizetype i = 0; i < count; ++i)
+    m_edits.append(regions[i]);
+  m_selected = int(m_edits.size()) - 1;
+  commit();
+}
 void MarkDocument::addStroke(const QVariantList &points) {
   if (locked() || points.size() < 2 || m_edits.size() >= MaxEdits)
     return;

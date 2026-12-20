@@ -74,9 +74,11 @@ QString Recording::publishPart(const QString &part, const QString &final,
       incomplete ? final.left(final.size() - 4) + "-incomplete.mp4" : final;
   if (QFileInfo::exists(destination))
     return {};
-  const QString camera = part + "-webcam.mp4", sidecar = part + ".camera.json";
+  const QString camera = part + "-webcam.mp4", sidecar = part + ".camera.json",
+                pointer = part + ".pointer.json";
   const QString newCamera = destination + "-webcam.mp4",
-                newSidecar = destination + ".camera.json";
+                newSidecar = destination + ".camera.json",
+                newPointer = destination + ".pointer.json";
   if (incomplete) {
     // Recovery publishes the screen even when an auxiliary is damaged.
     if (!renameFile(part, destination))
@@ -117,6 +119,8 @@ QString Recording::publishPart(const QString &part, const QString &final,
           preserve(sidecar, newSidecar + ".damaged");
       }
     }
+    if (QFileInfo::exists(pointer) && !QFileInfo(pointer).isSymLink())
+      preserve(pointer, newPointer);
     QFile::remove(part + ".ts");
     return destination;
   }
@@ -173,6 +177,8 @@ QString Recording::publishPart(const QString &part, const QString &final,
   }
   if (movedSidecar)
     QFile::remove(sidecar);
+  if (QFileInfo(pointer).isFile() && !QFileInfo(pointer).isSymLink())
+    renameFile(pointer, newPointer);
   QFile::remove(part + ".ts");
   return destination;
 }

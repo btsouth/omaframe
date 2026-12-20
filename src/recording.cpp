@@ -352,11 +352,33 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
           (now.tv_sec * 1000000LL + now.tv_nsec / 1000 - firstFrameUs) / 1000;
       m_recordedMs = lag >= 0 && lag < 1000 ? lag : 0;
       m_clock.restart();
+      auto recordedClock = [this] {
+        return m_state == "recording" ? m_recordedMs + m_clock.elapsed()
+                                      : qint64(-1);
+      };
+      // Record cursor positions on the same pause-aware clock for smart zoom
+      // suggestions in review. Fails silently if unsupported by compositor.
+      QSize monitorSize;
+      QRectF normRegion(0, 0, 1, 1);
+      for (const auto &d : m_displays) {
+        if (d.name == m_screen) {
+          monitorSize = d.bounds.size();
+          if (!m_full && !m_capture.isEmpty() && d.bounds.width() > 0 &&
+              d.bounds.height() > 0) {
+            normRegion = QRectF(
+                double(m_capture.x() - d.bounds.x()) / d.bounds.width(),
+                double(m_capture.y() - d.bounds.y()) / d.bounds.height(),
+                double(m_capture.width()) / d.bounds.width(),
+                double(m_capture.height()) / d.bounds.height())
+                             .intersected(QRectF(0, 0, 1, 1));
+          }
+          break;
+        }
+      }
+      m_pointer.start(m_path + ".pointer.json", m_screen, normRegion,
+                      monitorSize, recordedClock);
       if (m_webcam.enabled() &&
-          !m_webcam.startTrack(m_path + "-webcam.mp4", [this] {
-            return m_state == "recording" ? m_recordedMs + m_clock.elapsed()
-                                          : qint64(-1);
-          })) {
+          !m_webcam.startTrack(m_path + "-webcam.mp4", recordedClock)) {
         m_cameraWarning = "The camera was unavailable when recording started. "
                           "The camera was not recorded; the video is screen-only.";
         m_status = "Recording · camera unavailable. " + m_cameraWarning;
@@ -398,6 +420,7 @@ Recorder::~Recorder() {
   m_process.disconnect(this);
   m_pauseSocket.disconnect(this);
   m_webcam.disconnect(this);
+  m_pointer.stop();
 }
 void Recorder::refreshBar() const {
   // The bar's recording icon only rechecks when asked.
@@ -1077,6 +1100,7 @@ void Recorder::stop() {
   if (m_state != "recording" && m_state != "paused" && m_state != "starting")
     return;
   finishPause(false);
+  m_pointer.stop();
   m_webcam.finishTrack();
   freezeClock();
   m_state = "stopping";
@@ -1099,6 +1123,7 @@ static bool discardEmpty(const QString &path) {
 void Recorder::validateResult(int code, QProcess::ExitStatus exitStatus) {
   m_stopTimeout.stop();
   m_canForceStop = false;
+  m_pointer.stop();
   m_webcam.finishTrack();
   finishPause(false);
   freezeClock();

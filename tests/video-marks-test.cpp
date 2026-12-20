@@ -936,6 +936,34 @@ private slots:
     QVERIFY(!late.isNull());
     QVERIFY(white(late, 260, 200));
   }
+  void pointerTelemetrySuggestsEditableUndoableZooms() {
+    const QString clip = temp.filePath("pointer-host.mp4");
+    QVERIFY(QFile::copy(plain, clip));
+    PointerTelemetry::Track track;
+    // Wild sweep from 0.0 to 0.5s (should not trigger zoom).
+    for (int i = 0; i < 6; ++i)
+      track.samples.append({i * 80, 0.05 + i * 0.16, 0.05 + i * 0.15});
+    // Steady focus cluster around (0.25, 0.30) from 1.0s to 2.5s.
+    for (int ms = 1000; ms <= 2500; ms += 100)
+      track.samples.append({ms, 0.25 + ((ms % 200) ? 0.01 : -0.01), 0.30});
+    QVERIFY(PointerTelemetry::save(clip + ".pointer.json", track));
+
+    const PointerTelemetry::Track reloaded =
+        PointerTelemetry::load(clip + ".pointer.json");
+    QCOMPARE(reloaded.samples.size(), track.samples.size());
+
+    Video video;
+    video.open(QUrl::fromLocalFile(clip));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+    QVERIFY(video.hasPointerTrack());
+    const int added = video.suggestZooms();
+    QCOMPARE(added, 1);
+    QCOMPARE(video.marks()->edits().size(), 1);
+    QCOMPARE(video.marks()->edits().first().type, QString("zoom"));
+    // One undo removes all suggested zoom regions cleanly.
+    video.marks()->undo();
+    QVERIFY(video.marks()->edits().isEmpty());
+  }
 };
 
 QTEST_MAIN(VideoMarksTest)

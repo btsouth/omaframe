@@ -1,6 +1,7 @@
 #pragma once
 #include "webcam.hpp"
 #include "audio-levels.hpp"
+#include "pointer-telemetry.hpp"
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QLocalSocket>
@@ -193,6 +194,7 @@ private:
   void freezeClock();
   void completeWhenCameraReady();
   Webcam m_webcam;
+  PointerTelemetry::Session m_pointer;
   AudioSnapshot m_audioSession;
   QString m_sinkLabel;
   bool m_screenReady = false, m_incompleteReady = false;
