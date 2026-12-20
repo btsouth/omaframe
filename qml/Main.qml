@@ -755,7 +755,7 @@ ApplicationWindow {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "Shows a corner preview you can drag into apps, wheel to switch finishes, pin, redact secrets, or reopen in the editor."
+                        text: "Shows a corner preview you can drag into apps, switch finishes with ‹ ›, pin, redact secrets, or reopen in the editor."
                         color: theme.muted
                         font.family: theme.fontFamily
                         font.pixelSize: 11

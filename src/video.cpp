@@ -492,6 +492,8 @@ Video::~Video() {
   if (m_arecCancel)
     m_arecCancel->store(true);
   m_arecFuture.waitForFinished();
+  ++m_finishThumbGen;
+  m_finishThumbFuture.waitForFinished();
   if (m_encoder.state() != QProcess::NotRunning) {
     m_encoder.kill();
     m_encoder.waitForFinished(3000);
@@ -549,6 +551,9 @@ void Video::open(const QUrl &url) {
             m_dimensions = r.dimensions;
             m_frameSize = r.frameSize;
             m_framePreviewKey.clear();
+            m_finishSample = {};
+            ++m_finishThumbGen;
+            m_finishThumbRevision = 0;
             // The marks only need the frame's size, for placing labels.
             QImage frame(m_frameSize, QImage::Format_ARGB32_Premultiplied);
             frame.fill(Qt::transparent);
@@ -717,12 +722,16 @@ void Video::makeThumbnails() {
               return;
             m_thumbnails = watcher->result();
             m_thumbnailsLoading = false;
-            if (!m_adaptiveHue.isValid() && !m_thumbnails.isEmpty()) {
+            if (!m_thumbnails.isEmpty()) {
               const QImage sample(QUrl(m_thumbnails.first()).toLocalFile());
               if (!sample.isNull()) {
-                m_adaptiveHue = Frame::dominantHue(sample);
-                if (frameActive() && m_frameStyle == 4)
-                  renderFramePreview();
+                m_finishSample = sample;
+                if (!m_adaptiveHue.isValid()) {
+                  m_adaptiveHue = Frame::dominantHue(sample);
+                  if (frameActive() && m_frameStyle == 4)
+                    renderFramePreview();
+                }
+                renderFinishThumbnails();
               }
             }
             emit changed();
@@ -1666,8 +1675,56 @@ void Video::renderFramePreview() {
   ++m_frameRevision;
 }
 
+void Video::renderFinishThumbnails() {
+  if (!m_store || m_finishSample.isNull())
+    return;
+  const int gen = ++m_finishThumbGen;
+  const QImage base =
+      m_finishSample.width() > 220
+          ? m_finishSample.scaledToWidth(220, Qt::SmoothTransformation)
+          : m_finishSample;
+  const QColor hue = m_adaptiveHue;
+  const Frame::DesktopBackdrop desktop = m_desktopBackdrop;
+  auto *watcher = new QFutureWatcher<QVector<QImage>>(this);
+  connect(watcher, &QFutureWatcher<QVector<QImage>>::finished, this,
+          [this, watcher, gen] {
+            const QVector<QImage> thumbs = watcher->result();
+            watcher->deleteLater();
+            if (gen != m_finishThumbGen || !m_store)
+              return;
+            for (int i = 0; i < thumbs.size(); ++i) {
+              if (!thumbs[i].isNull())
+                m_store->put(QString("vfinish%1").arg(i), thumbs[i]);
+            }
+            ++m_finishThumbRevision;
+            emit changed();
+          });
+  m_finishThumbFuture = QtConcurrent::run([base, hue, desktop] {
+    Frame::Prepared prepared = Frame::prepare(base, QMargins{}, false);
+    if (hue.isValid()) {
+      prepared.adaptiveHue = hue;
+      prepared.hasAdaptiveHue = true;
+    }
+    prepared.desktop = desktop;
+    Frame::ShadowCache sharedShadow;
+    QVector<QImage> out;
+    out.reserve(8);
+    for (int i = 0; i < 8; ++i) {
+      Frame::Options opts;
+      opts.style = i;
+      opts.padding = 0.12;
+      opts.aspect = 0;
+      out.append(Frame::compose(prepared, opts, 220, 0, &sharedShadow));
+    }
+    return out;
+  });
+  watcher->setFuture(m_finishThumbFuture);
+}
+
 void Video::refreshDesktopBackdrop() {
   m_desktopBackdrop = Frame::desktopBackdrop();
+  if (!m_finishSample.isNull())
+    renderFinishThumbnails();
   if (frameActive() && m_frameStyle == 6) {
     renderFramePreview();
     emit changed();
