@@ -296,6 +296,7 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
   m_frameAspect = std::clamp(QSettings().value("video/frameAspect", 0).toInt(), 0, 4);
   m_framePadding =
       std::clamp(QSettings().value("video/framePadding", 0.06).toDouble(), 0.02, 0.22);
+  m_localStt = ArecExport::detectLocalStt();
   if (deferStartupScan) {
     QTimer::singleShot(250, this, &Video::ensureStartupMetadata);
   } else {
@@ -478,6 +479,10 @@ Video::~Video() {
   cancelWaveform();
   cancelSilenceDetect();
   saveDraftNow();
+  if (m_arecCancel)
+    m_arecCancel->store(true);
+  if (m_arecFuture.isRunning())
+    m_arecFuture.waitForFinished();
   if (m_encoder.state() != QProcess::NotRunning) {
     m_encoder.kill();
     m_encoder.waitForFinished(3000);
@@ -543,6 +548,12 @@ void Video::open(const QUrl &url) {
             m_savedSummary.clear();
             m_gifSaved.clear();
             m_gifSummary.clear();
+            m_arecPath.clear();
+            m_arecDir.clear();
+            m_arecSummary.clear();
+            m_arecTranscriptStatus.clear();
+            m_arecSecretCount = 0;
+            m_arecTotalSecrets = 0;
             m_progress = 0;
             m_status = "Edits are saved as a new file. " + m_name +
                        " stays as it is.";
@@ -2339,6 +2350,8 @@ void Video::exportEditedAs(double start, double end, bool mute,
 void Video::cancel() {
   if (m_busy && m_exporting)
     m_cancelled = true;
+  if (m_arecCancel)
+    m_arecCancel->store(true);
   if (m_encoder.state() != QProcess::NotRunning) {
     m_encoder.kill();
   }
@@ -2361,6 +2374,208 @@ bool Video::copyFile(bool original) {
   return copyPath(path);
 }
 bool Video::copyGif() { return copyPath(m_gifSaved); }
+
+void Video::exportArec(double start, double end, bool mute,
+                       const QVariantList &removedRanges,
+                       bool includeTranscript) {
+  if (m_busy || m_source.isEmpty())
+    return;
+  if (!std::isfinite(start) || !std::isfinite(end) || start < 0 ||
+      end > m_duration + 0.05 || end - start < 0.1) {
+    m_status = "Choose a clip at least a tenth of a second long.";
+    emit changed();
+    emit exportFailed();
+    return;
+  }
+  QVector<QPair<double, double>> cuts;
+  for (const auto &value : removedRanges) {
+    const auto range = value.toMap();
+    bool startOk = false, endOk = false;
+    const double first = range.value("start").toDouble(&startOk);
+    const double last = range.value("end").toDouble(&endOk);
+    if (!startOk || !endOk || !std::isfinite(first) || !std::isfinite(last) ||
+        first < 0 || last > m_duration + 0.05 || last - first + 0.000001 < 0.1) {
+      m_status = "A removed section has invalid times.";
+      emit changed();
+      emit exportFailed();
+      return;
+    }
+    if (last > start && first < end)
+      cuts.append({std::max(first, start), std::min(last, end)});
+  }
+  std::sort(cuts.begin(), cuts.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  QVector<QPair<double, double>> kept;
+  double cursor = start;
+  for (const auto &cut : cuts) {
+    if (cut.first > cursor + 0.001)
+      kept.append({cursor, cut.first});
+    cursor = std::max(cursor, cut.second);
+  }
+  if (end > cursor + 0.001)
+    kept.append({cursor, end});
+  double outputDuration = 0;
+  for (const auto &range : kept)
+    outputDuration += range.second - range.first;
+  if (outputDuration + 0.000001 < 0.1) {
+    m_status = "Keep at least a tenth of a second after removing sections.";
+    emit changed();
+    emit exportFailed();
+    return;
+  }
+
+  ArecExport::Request req;
+  req.sourcePath = m_source.toLocalFile();
+  req.title = QFileInfo(req.sourcePath).completeBaseName();
+  req.outputDirectory = m_directory;
+  req.duration = m_duration;
+  req.videoStartTime = m_videoStartTime;
+  req.keptRanges = kept;
+  req.edits = m_marks.edits();
+  req.pointerTrack = m_pointerTrack;
+  req.audioTracks = m_audioTracks;
+  req.hasDualAudio = m_hasDualAudio;
+  req.muted = mute;
+  req.voiceBalance = m_voiceBalance;
+  req.includeTranscript = includeTranscript;
+  req.scanSecrets = true;
+#ifdef OMAFRAME_VERSION
+  req.omaframeVersion = QStringLiteral(OMAFRAME_VERSION);
+#endif
+
+  m_busy = true;
+  m_exporting = true;
+  m_cancelled = false;
+  m_progress = 0.0;
+  m_status = "Exporting for AI…";
+  m_arecCancel = std::make_shared<std::atomic_bool>(false);
+  const auto cancel = m_arecCancel;
+  const int sourceGen = m_sourceGeneration;
+  emit changed();
+
+  auto *watcher = new QFutureWatcher<ArecExport::Result>(this);
+  connect(watcher, &QFutureWatcher<ArecExport::Result>::finished, this,
+          [this, watcher, cancel, sourceGen] {
+            const ArecExport::Result r = watcher->result();
+            watcher->deleteLater();
+            if (m_arecCancel == cancel)
+              m_arecCancel.reset();
+            m_busy = false;
+            m_exporting = false;
+            if (sourceGen != m_sourceGeneration) {
+              emit changed();
+              return;
+            }
+            if (r.cancelled || m_cancelled) {
+              m_status = "AI export cancelled. Your recording is unchanged.";
+              emit changed();
+              emit exportFailed();
+              return;
+            }
+            if (!r.ok) {
+              m_status = r.error.isEmpty()
+                             ? "Could not export the AI recording bundle."
+                             : r.error;
+              emit changed();
+              emit exportFailed();
+              return;
+            }
+            m_progress = 1.0;
+            m_arecPath = r.arecPath;
+            m_arecDir = r.bundleDir;
+            m_arecSummary = r.summary;
+            m_arecSecretCount = r.secretFrameCount;
+            m_arecTotalSecrets = r.totalSecretCount;
+            m_arecTranscriptStatus = r.transcriptStatus;
+            if (r.secretFrameCount > 0) {
+              m_status = QString("Exported %1, but OCR spotted possible secrets "
+                                 "in %2 frame%3. Review before sharing.")
+                             .arg(QFileInfo(m_arecDir).fileName())
+                             .arg(r.secretFrameCount)
+                             .arg(r.secretFrameCount == 1 ? "" : "s");
+              emit changed();
+            } else {
+              const QString note =
+                  QString("Saved %1 · %2. Path copied for your agent.")
+                      .arg(QFileInfo(m_arecDir).fileName(), r.summary);
+              copyPlainText(m_arecPath, note);
+            }
+            emit arecExported(QUrl::fromLocalFile(m_arecPath));
+          });
+
+  m_arecFuture = QtConcurrent::run([this, req, cancel]() {
+    return ArecExport::exportBundle(
+        req, cancel.get(), [this, cancel](double p, const QString &step) {
+          QMetaObject::invokeMethod(
+              this,
+              [this, cancel, p, step] {
+                if (m_arecCancel != cancel || !m_busy)
+                  return;
+                m_progress = p;
+                if (!step.isEmpty())
+                  m_status = step;
+                emit changed();
+              },
+              Qt::QueuedConnection);
+        });
+  });
+  watcher->setFuture(m_arecFuture);
+}
+
+bool Video::copyPlainText(const QString &text, const QString &successMessage) {
+  QProcess clipboard;
+  clipboard.start("wl-copy", {"--type", "text/plain;charset=utf-8"});
+  const bool started = clipboard.waitForStarted(3000);
+  if (started) {
+    clipboard.write(text.toUtf8());
+    clipboard.closeWriteChannel();
+  }
+  const bool copied = started && clipboard.waitForFinished(5000) &&
+                      clipboard.exitStatus() == QProcess::NormalExit &&
+                      clipboard.exitCode() == 0;
+  if (clipboard.state() != QProcess::NotRunning) {
+    clipboard.kill();
+    clipboard.waitForFinished();
+  }
+  m_status = copied ? successMessage
+                    : "The AI bundle is saved, but the clipboard could not be "
+                      "updated. Check that wl-clipboard is installed.";
+  emit changed();
+  return copied;
+}
+
+bool Video::copyArecPath() {
+  if (m_arecPath.isEmpty() || !QFileInfo::exists(m_arecPath)) {
+    m_status = "The AI recording bundle is missing, so it could not be copied.";
+    emit changed();
+    return false;
+  }
+  return copyPlainText(
+      m_arecPath,
+      QFileInfo(m_arecDir).fileName() +
+          "/recording.arec path is on the clipboard.");
+}
+
+bool Video::copyArecPrompt() {
+  if (m_arecPath.isEmpty() || !QFileInfo::exists(m_arecPath)) {
+    m_status = "The AI recording bundle is missing, so it could not be copied.";
+    emit changed();
+    return false;
+  }
+  const QString prompt =
+      QString("Read this screen recording bundle and inspect its key-moment "
+              "frames before acting:\n%1")
+          .arg(m_arecPath);
+  return copyPlainText(
+      prompt,
+      "Copied agent prompt with " + QFileInfo(m_arecDir).fileName() +
+          "/recording.arec.");
+}
+
+void Video::revealArec() {
+  if (!m_arecDir.isEmpty() && QFileInfo::exists(m_arecDir))
+    QDesktopServices::openUrl(QUrl::fromLocalFile(m_arecDir));
+}
 bool Video::copyPath(const QString &path) {
   if (path.isEmpty() || !QFileInfo::exists(path)) {
     m_status = "The file is missing, so it could not be copied.";

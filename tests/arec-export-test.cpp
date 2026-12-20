@@ -1,4 +1,5 @@
 #include "arec-export.hpp"
+#include "video.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -7,8 +8,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
 #include <atomic>
 
 namespace {
@@ -265,6 +268,29 @@ private slots:
     const auto leftovers =
         QDir(dir.path()).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
     QVERIFY(leftovers.isEmpty());
+  }
+
+  void videoExportArecEndToEnd() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString videoPath = dir.filePath("studio-demo.mp4");
+    QVERIFY(makeFixtureVideo(videoPath, 800, 500, 3.0, false));
+
+    Video video(nullptr, true);
+    video.setOutputDirectory(QUrl::fromLocalFile(dir.path()));
+    QSignalSpy loadedSpy(&video, &Video::loaded);
+    video.open(QUrl::fromLocalFile(videoPath));
+    QVERIFY(loadedSpy.wait(10000));
+
+    QSignalSpy exportedSpy(&video, &Video::arecExported);
+    video.exportArec(0.0, video.duration(), true, {}, false);
+    QVERIFY(exportedSpy.wait(20000));
+
+    QVERIFY(!video.arecPath().isEmpty());
+    QVERIFY(QFileInfo::exists(video.arecPath()));
+    QVERIFY(!video.arecDir().isEmpty());
+    QVERIFY(video.arecSummary().contains("frame"));
+    QCOMPARE(video.arecSecretCount(), 0);
   }
 };
 

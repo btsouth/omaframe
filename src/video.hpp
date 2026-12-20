@@ -1,6 +1,8 @@
 #pragma once
+#include "arec-export.hpp"
 #include "marks.hpp"
 #include "pointer-telemetry.hpp"
+#include <QFuture>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -62,6 +64,14 @@ class Video : public QObject {
   Q_PROPERTY(QString savedSummary READ savedSummary NOTIFY changed)
   Q_PROPERTY(QString gifPath READ gifPath NOTIFY changed)
   Q_PROPERTY(QString gifSummary READ gifSummary NOTIFY changed)
+  Q_PROPERTY(QString arecPath READ arecPath NOTIFY changed)
+  Q_PROPERTY(QString arecDir READ arecDir NOTIFY changed)
+  Q_PROPERTY(QString arecSummary READ arecSummary NOTIFY changed)
+  Q_PROPERTY(int arecSecretCount READ arecSecretCount NOTIFY changed)
+  Q_PROPERTY(int arecTotalSecrets READ arecTotalSecrets NOTIFY changed)
+  Q_PROPERTY(QString arecTranscriptStatus READ arecTranscriptStatus NOTIFY changed)
+  Q_PROPERTY(bool hasLocalStt READ hasLocalStt CONSTANT)
+  Q_PROPERTY(QString localSttName READ localSttName CONSTANT)
   /** Blur and redaction marks over the video, saved into the exported clip. */
   Q_PROPERTY(MarkDocument *marks READ marks CONSTANT)
   /** The video's frame size in pixels. */
@@ -133,6 +143,14 @@ public:
   QString savedSummary() const { return m_savedSummary; }
   QString gifPath() const { return m_gifSaved; }
   QString gifSummary() const { return m_gifSummary; }
+  QString arecPath() const { return m_arecPath; }
+  QString arecDir() const { return m_arecDir; }
+  QString arecSummary() const { return m_arecSummary; }
+  int arecSecretCount() const { return m_arecSecretCount; }
+  int arecTotalSecrets() const { return m_arecTotalSecrets; }
+  QString arecTranscriptStatus() const { return m_arecTranscriptStatus; }
+  bool hasLocalStt() const { return m_localStt.available; }
+  QString localSttName() const { return m_localStt.backend; }
   MarkDocument *marks() { return &m_marks; }
   QSize frameSize() const { return m_frameSize; }
   QVariantList overlays() const { return m_overlays; }
@@ -209,6 +227,12 @@ public:
                              const QVariantList &removedRanges);
   Q_INVOKABLE bool copyGif();
   Q_INVOKABLE void revealGif();
+  Q_INVOKABLE void exportArec(double start, double end, bool mute,
+                              const QVariantList &removedRanges,
+                              bool includeTranscript);
+  Q_INVOKABLE bool copyArecPath();
+  Q_INVOKABLE bool copyArecPrompt();
+  Q_INVOKABLE void revealArec();
   Q_INVOKABLE void keepOriginal();
   /** Ends recording review; the recording and any edit are already saved. */
   Q_INVOKABLE void finish();
@@ -227,6 +251,7 @@ signals:
   void opening();
   void exported(const QUrl &file);
   void gifExported(const QUrl &file);
+  void arecExported(const QUrl &file);
   void exportFailed();
   void originalAccepted(const QUrl &file);
   void overlaysChanged();
@@ -249,6 +274,7 @@ private:
                       const QVariantList &removedRanges, bool gif,
                       double bitrateScale = 1.0);
   bool copyPath(const QString &path);
+  bool copyPlainText(const QString &text, const QString &successMessage);
   void makeThumbnails();
   void renderOverlays();
   void renderFramePreview();
@@ -339,6 +365,12 @@ private:
   bool m_gifExport = false;
   QString m_savedSummary;
   QString m_gifSaved, m_gifSummary;
+  QString m_arecPath, m_arecDir, m_arecSummary, m_arecTranscriptStatus;
+  int m_arecSecretCount = 0;
+  int m_arecTotalSecrets = 0;
+  ArecExport::LocalSttInfo m_localStt;
+  std::shared_ptr<std::atomic_bool> m_arecCancel;
+  QFuture<ArecExport::Result> m_arecFuture;
   int m_audioTracks = 0;
   QProcess m_encoder;
   QByteArray m_progressBuffer;
