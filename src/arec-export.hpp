@@ -108,6 +108,7 @@ struct Result {
   QString error;
   QString bundleDir;
   QString arecPath;
+  QStringList writtenRelFiles;
   int frameCount = 0;
   int transcriptCount = 0;
   int secretFrameCount = 0;

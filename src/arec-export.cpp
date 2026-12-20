@@ -717,9 +717,13 @@ QImage decodeRedactedFrame(const Request &req, double requestedSourceSec,
 
   auto decodeAt = [&](double seekSec, double &actualOut) -> QImage {
     QProcess ffmpeg;
-    const double absSeek = std::max(0.0, req.timelineOrigin + seekSec);
+    // FFmpeg's input `-ss` before `-i` is already relative to the container's
+    // `format.start_time`, while `-copyts` preserves original stream PTS in
+    // `showinfo`. Subtract `timelineOrigin` from `pts_time` without adding it
+    // to `-ss`.
+    const double relSeek = std::max(0.0, seekSec);
     QStringList args{"-hide_banner", "-loglevel", "info", "-nostdin", "-copyts",
-                     "-ss",          QString::number(absSeek, 'f', 3), "-i",
+                     "-ss",          QString::number(relSeek, 'f', 3), "-i",
                      req.sourcePath, "-map",      streamMap,           "-vf",
                      "showinfo",     "-frames:v", "1",                 "-f",
                      "image2pipe",   "-vcodec",   "png",               "-"};
@@ -762,7 +766,7 @@ QImage decodeRedactedFrame(const Request &req, double requestedSourceSec,
   double actualTime = -1.0;
   QImage frame = decodeAt(clamped, actualTime);
   auto inKeptRange = [&](double t) {
-    return std::isfinite(t) && t >= safeStart - 0.08 && t <= safeEnd + 0.08;
+    return std::isfinite(t) && t >= safeStart - 0.001 && t < safeEnd + 0.001;
   };
   if ((frame.isNull() || !inKeptRange(actualTime)) && !isCancelled(cancel)) {
     // Fallback stays strictly inside the same kept range (never -sseof on raw file).
@@ -1911,6 +1915,15 @@ Result exportBundle(
   res.ok = true;
   res.bundleDir = finalDir;
   res.arecPath = finalDir + "/recording.arec";
+  res.writtenRelFiles = {"recording.arec", "recording.md",
+                         "recording.cursor.json", "transcript.json",
+                         "metadata.json", "status.json"};
+  for (const Moment &m : exportedMoments) {
+    if (!m.frameRelPath.isEmpty())
+      res.writtenRelFiles << m.frameRelPath;
+    if (!m.cropRelPath.isEmpty())
+      res.writtenRelFiles << m.cropRelPath;
+  }
   res.frameCount = exportedMoments.size();
   res.transcriptCount = transcript.size();
   res.secretFrameCount = secretFrameCount;

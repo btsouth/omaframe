@@ -31,6 +31,7 @@
 #include <vector>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 static bool decodesVideoFrame(const QString &path, const QStringList &seek = {}) {
   QProcess decode;
@@ -564,6 +565,9 @@ void Video::open(const QUrl &url) {
             m_arecSummary.clear();
             m_arecTranscriptStatus.clear();
             m_lastFlaggedArecDir.clear();
+            m_lastFlaggedArecFiles.clear();
+            m_lastFlaggedArecDev = 0;
+            m_lastFlaggedArecIno = 0;
             m_arecSecretCount = 0;
             m_arecTotalSecrets = 0;
             m_arecSecretHits.clear();
@@ -2565,17 +2569,44 @@ void Video::exportArec(double start, double end, bool mute,
             }
             m_progress = 1.0;
             // If an earlier export of this recording had flagged secrets and
-            // this new export is clean with full OCR coverage, remove the old
-            // unredacted bundle so it does not linger beside the clean copy.
+            // this new export is clean with full OCR coverage, remove ONLY the
+            // exact files Omaframe wrote inside that verified directory inode
+            // (never deleting a replaced directory, symlink, or user files).
             if (r.secretFrameCount == 0 && r.ocrComplete &&
                 !m_lastFlaggedArecDir.isEmpty() &&
-                m_lastFlaggedArecDir != r.bundleDir &&
-                QFileInfo(m_lastFlaggedArecDir).isDir()) {
-              QDir(m_lastFlaggedArecDir).removeRecursively();
+                m_lastFlaggedArecDir != r.bundleDir) {
+              struct stat st{};
+              if (::lstat(QFile::encodeName(m_lastFlaggedArecDir).constData(),
+                          &st) == 0 &&
+                  S_ISDIR(st.st_mode) &&
+                  quint64(st.st_dev) == m_lastFlaggedArecDev &&
+                  quint64(st.st_ino) == m_lastFlaggedArecIno) {
+                QDir oldDir(m_lastFlaggedArecDir);
+                for (const QString &rel : m_lastFlaggedArecFiles) {
+                  const QString full = oldDir.filePath(rel);
+                  struct stat fst{};
+                  if (::lstat(QFile::encodeName(full).constData(), &fst) == 0 &&
+                      S_ISREG(fst.st_mode))
+                    QFile::remove(full);
+                }
+                oldDir.rmdir("frames");
+                QDir().rmdir(m_lastFlaggedArecDir);
+              }
               m_lastFlaggedArecDir.clear();
+              m_lastFlaggedArecFiles.clear();
+              m_lastFlaggedArecDev = 0;
+              m_lastFlaggedArecIno = 0;
             }
-            if (r.secretFrameCount > 0)
-              m_lastFlaggedArecDir = r.bundleDir;
+            if (r.secretFrameCount > 0) {
+              struct stat st{};
+              if (::lstat(QFile::encodeName(r.bundleDir).constData(), &st) == 0 &&
+                  S_ISDIR(st.st_mode)) {
+                m_lastFlaggedArecDir = r.bundleDir;
+                m_lastFlaggedArecFiles = r.writtenRelFiles;
+                m_lastFlaggedArecDev = quint64(st.st_dev);
+                m_lastFlaggedArecIno = quint64(st.st_ino);
+              }
+            }
 
             m_arecPath = r.arecPath;
             m_arecDir = r.bundleDir;

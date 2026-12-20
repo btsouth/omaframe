@@ -425,6 +425,49 @@ private slots:
     QVERIFY(video.arecSummary().contains("frame"));
     QCOMPARE(video.arecSecretCount(), 0);
   }
+
+  void nonzeroTimelineOriginDoesNotDoubleShiftSeek() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString videoPath = dir.filePath("offset.mp4");
+    QProcess p;
+    p.start("ffmpeg",
+            {"-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "color=c=#d02020:s=160x120:d=1.5:r=25",
+             "-f", "lavfi", "-i", "color=c=#2040e0:s=160x120:d=1.5:r=25",
+             "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0,setpts=PTS+1.0/TB[v]",
+             "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+             "-preset", "ultrafast", videoPath});
+    QVERIFY(p.waitForFinished(20000) && p.exitCode() == 0);
+
+    ArecExport::Request req;
+    req.sourcePath = videoPath;
+    req.title = "Offset";
+    req.outputDirectory = dir.path();
+    req.duration = 3.0;
+    req.timelineOrigin = 1.0;
+    req.keptRanges = {{0.0, 1.0}}; // Only the red first second!
+    req.includeTranscript = false;
+    req.scanSecrets = false;
+
+    const auto res = ArecExport::exportBundle(req);
+    QVERIFY2(res.ok, qPrintable(res.error));
+    QVERIFY(res.frameCount >= 1);
+    const QDir framesDir(res.bundleDir + "/frames");
+    for (const QFileInfo &fi : framesDir.entryInfoList({"*.jpg"}, QDir::Files)) {
+      QImage img(fi.absoluteFilePath());
+      QVERIFY(!img.isNull());
+      const QColor px = img.pixelColor(16, 16);
+      // If timelineOrigin were double-applied, 0.25s would seek to 1.25s+ and
+      // either fail kept-range check or hit blue. Must be red!
+      QVERIFY2(px.red() > 140 && px.blue() < 80,
+               qPrintable(QString("Expected red in %1, got rgb(%2,%3,%4)")
+                              .arg(fi.fileName())
+                              .arg(px.red())
+                              .arg(px.green())
+                              .arg(px.blue())));
+    }
+  }
 };
 
 QTEST_MAIN(ArecExportTest)

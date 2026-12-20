@@ -383,6 +383,9 @@ private:
   QString m_gifSaved, m_gifSummary;
   QString m_arecPath, m_arecDir, m_arecSummary, m_arecTranscriptStatus;
   QString m_lastFlaggedArecDir;
+  QStringList m_lastFlaggedArecFiles;
+  quint64 m_lastFlaggedArecDev = 0;
+  quint64 m_lastFlaggedArecIno = 0;
   int m_arecSecretCount = 0;
   int m_arecTotalSecrets = 0;
   QVariantList m_arecSecretHits;
