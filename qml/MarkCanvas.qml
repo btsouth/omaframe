@@ -49,6 +49,10 @@ Item {
     signal toolRequested(string key)
     // A click with the select tool that hit no mark.
     signal emptyClicked(bool hadSelection)
+    // Optional OCR-aware highlighter & region-OCR hooks for screenshots.
+    property var snapHighlightProvider: null
+    signal highlightRequested(real x1, real y1, real x2, real y2, bool snap)
+    signal ocrRegionRequested(real x1, real y1, real x2, real y2)
     function showing(mark) {
         return time < 0 || mark.start === undefined || (time >= mark.start && (time < mark.end || mark.end >= duration));
     }
@@ -323,7 +327,12 @@ Item {
             else if (interaction === "draw" && pressedInside >= 0 && !moved && editSurface.tool !== "step")
                 editSurface.doc.select(pressedInside);
             else if (interaction === "draw") {
-                if (editSurface.tool === "crop" && editSurface.cropCurrentView) {
+                if (editSurface.tool === "ocrRegion") {
+                    editSurface.ocrRegionRequested(startX / width, startY / height, endX / width, endY / height);
+                    editSurface.toolRequested("select");
+                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider) {
+                    editSurface.highlightRequested(startX / width, startY / height, endX / width, endY / height, !(mouse.modifiers & Qt.AltModifier));
+                } else if (editSurface.tool === "crop" && editSurface.cropCurrentView) {
                     if (editSurface.doc.cropCurrentView(startX / width, startY / height, endX / width, endY / height))
                         editSurface.toolRequested("select");
                 } else editSurface.doc.edit(editSurface.tool, startX / width, startY / height, endX / width, endY / height);
@@ -389,6 +398,21 @@ Item {
                         c.arc(0, 0, 1, 0, Math.PI * 2);
                         c.restore();
                         c.stroke();
+                    }
+                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider) {
+                    const snapped = editSurface.snapHighlightProvider(x / width, y / height, (x + w) / width, (y + h) / height);
+                    if (snapped && snapped.length > 0) {
+                        c.setLineDash([]);
+                        c.fillStyle = theme.alpha(theme.accent, 0.24);
+                        for (let i = 0; i < snapped.length; ++i) {
+                            const r = snapped[i];
+                            c.fillRect(r.x * width, r.y * height, r.width * width, r.height * height);
+                            c.strokeRect(r.x * width, r.y * height, r.width * width, r.height * height);
+                        }
+                    } else {
+                        c.fillStyle = theme.alpha(theme.accent, 0.18);
+                        c.fillRect(x, y, w, h);
+                        c.strokeRect(x, y, w, h);
                     }
                 } else if (editSurface.tool !== "step") {
                     if (editSurface.tool !== "box") {

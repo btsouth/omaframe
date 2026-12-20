@@ -82,6 +82,9 @@ public:
   /** Redacts each area, given as fractions of the whole image, in one step
    *  that a single undo takes back. */
   void redactAreas(const QVector<QRectF> &areas);
+  /** Highlights each area, given as fractions of the whole image, in one step
+   *  that a single undo takes back. */
+  void highlightAreas(const QVector<QRectF> &areas);
   Q_INVOKABLE void undo();
   Q_INVOKABLE void redo();
   Q_INVOKABLE void resetEdits();

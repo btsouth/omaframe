@@ -3,6 +3,7 @@
 #include "history.hpp"
 #include "omarchy-theme.hpp"
 #include "navigation.hpp"
+#include "quick-access.hpp"
 #include "recording.hpp"
 #include "shortcuts.hpp"
 #include "video.hpp"
@@ -1958,6 +1959,55 @@ private slots:
     QCOMPARE(studio.originalsCount(), 0);
     QVERIFY(!QDir(studio.outputDirectory()).exists());
     QCOMPARE(filesUnder(QDir::homePath()), before);
+  }
+
+  void directKeepFinishAndFinishCardFlow() {
+    QSettings().clear();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ImageStore store;
+    Studio studio(&store, false);
+    studio.setOutputDirectory(QUrl::fromLocalFile(dir.path()));
+    studio.setAutoSaveScreenshots(false);
+    studio.setSkipChooser(true);
+    studio.setStyle(2); // Deep
+
+    // Default direct mode still copies Raw (backwards-compatible default).
+    QVERIFY(!studio.directKeepFinish());
+    studio.setDirectKeepFinish(true);
+    QVERIFY(studio.directKeepFinish());
+
+    // Unique runtime copy previews do not overwrite each other.
+    const QString first = Studio::writeRuntimeCopyPng("PNG_A");
+    const QString second = Studio::writeRuntimeCopyPng("PNG_B");
+    QVERIFY(!first.isEmpty() && !second.isEmpty());
+    QVERIFY(first != second);
+    QVERIFY(QFileInfo::exists(first));
+    QVERIFY(QFileInfo::exists(second));
+
+    // Finish Card shows, updates finish in place, redacts secrets, and hands off to Edit.
+    QuickAccessController card(&store);
+    Studio::Snapshot snap;
+    snap.original = captureImage();
+    snap.options = Frame::Options{2, 0.05, 0};
+    snap.name = "Region capture";
+    snap.filePath = first;
+    snap.saved = false;
+    snap.secrets = {QRectF(0.1, 0.1, 0.2, 0.08)};
+    snap.textRead = true;
+
+    QVERIFY(card.show(snap));
+    QVERIFY(card.active());
+    QCOMPARE(card.style(), 2);
+    QCOMPARE(card.secretCount(), 1);
+
+    // Editing emits the snapshot and dismisses the card.
+    QSignalSpy editSpy(&card, &QuickAccessController::editRequested);
+    QSignalSpy dismissSpy(&card, &QuickAccessController::dismissed);
+    card.edit();
+    QCOMPARE(editSpy.count(), 1);
+    QCOMPARE(dismissSpy.count(), 1);
+    QVERIFY(!card.active());
   }
 };
 

@@ -26,6 +26,12 @@ QVector<Word> parseTsv(const QByteArray &tsv, double scale = 1);
 /** The words as plain text: one line per line, a blank line between
  *  paragraphs. */
 QString text(const QVector<Word> &words);
+/** Words whose boxes overlap `region` meaningfully, formatted like text(). */
+QString textInRegion(const QVector<Word> &words, const QRect &region);
+/** Per-line highlight rectangles snapped to every OCR word overlapping
+ *  `selection`. Returns empty when no recognized words intersect. */
+QVector<QRect> snapHighlightLines(const QVector<Word> &words,
+                                  const QRect &selection);
 /** Rectangles, in the same pixels as the word boxes, over everything that
  *  looks like a secret: emails, tokens and keys, card numbers, IBANs,
  *  public IPv4 addresses and private keys. */

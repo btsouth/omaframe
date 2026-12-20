@@ -4,6 +4,7 @@
 #include "navigation.hpp"
 #include "omarchy-theme.hpp"
 #include "pins.hpp"
+#include "quick-access.hpp"
 #include "recording.hpp"
 #include "shortcuts.hpp"
 #include "studio.hpp"
@@ -82,6 +83,7 @@ int main(int argc, char **argv) {
   parser.addOption({"toggle-recording-pause",
                     "Pause or resume the current Omaframe recording."});
   parser.addOption({"history", "Open saved captures and editable drafts."});
+  parser.addOption({"clipboard", "Open an image currently on the clipboard."});
   parser.addOption({"studio", "Open the Omaframe window."});
   parser.addOption({"capture", "Capture a region immediately."});
   parser.addOption(
@@ -116,7 +118,7 @@ int main(int argc, char **argv) {
   if (parser.isSet("delayed-capture")) {
     if (parser.isSet("delay") || !parser.positionalArguments().isEmpty() ||
         parser.isSet("studio") || parser.isSet("history") ||
-        parser.isSet("screen") ||
+        parser.isSet("clipboard") || parser.isSet("screen") ||
         parser.isSet("repeat") || parser.isSet("scroll") ||
         parser.isSet("record") || parser.isSet("stop-recording") ||
         parser.isSet("pause-recording") || parser.isSet("resume-recording") ||
@@ -129,7 +131,8 @@ int main(int argc, char **argv) {
     delaySeconds = remembered == 5 || remembered == 10 ? remembered : 3;
   }
   const bool captureStartup =
-      parser.positionalArguments().isEmpty() && !parser.isSet("studio") && !parser.isSet("history");
+      parser.positionalArguments().isEmpty() && !parser.isSet("studio") &&
+      !parser.isSet("history") && !parser.isSet("clipboard");
   const QString file =
       parser.positionalArguments().isEmpty()
           ? QString()
@@ -141,6 +144,7 @@ int main(int argc, char **argv) {
       : parser.isSet("toggle-recording-pause") ? "toggle-recording-pause"
       : parser.isSet("record")                 ? "record"
       : !file.isEmpty()                        ? "open"
+      : parser.isSet("clipboard")              ? "clipboard"
       : parser.isSet("history")                ? "history"
       : parser.isSet("studio")                 ? "studio"
       : parser.isSet("repeat")                 ? "repeat"
@@ -281,11 +285,17 @@ int main(int argc, char **argv) {
   auto *pinImages = new PinImages;
   engine.addImageProvider("pins", pinImages);
   PinBoard pins(pinImages, [&] { return studio.outputDirectory(); });
+  // Floating post-capture Finish Card.
+  QuickAccessController quickCard(store);
+  quickCard.setEngine(&engine);
+  engine.rootContext()->setContextProperty("quickCard", &quickCard);
   // Screenshot notifications still waiting for a click to edit.
   int pendingNotices = 0;
   pins.setEngine(&engine);
   engine.rootContext()->setContextProperty("pins", &pins);
   QObject::connect(&pins, &PinBoard::saved, &history, &CaptureHistoryModel::foldersChanged);
+  QObject::connect(&quickCard, &QuickAccessController::trashed, &history,
+                   &CaptureHistoryModel::foldersChanged);
   // The capture path only creates a selection surface. Load the chooser
   // after selection, and the full editor only when explicitly requested.
   QQuickWindow *window = nullptr;
@@ -506,6 +516,7 @@ int main(int argc, char **argv) {
     selections.clear();
   };
   auto hideCaptureSurfaces = [&] {
+    quickCard.dismiss();
     if (window)
       window->hide();
     if (chooser)
@@ -871,14 +882,33 @@ int main(int argc, char **argv) {
     QTimer::singleShot(0, &app, [&] {
       const auto windows = QGuiApplication::allWindows();
       const bool open = std::any_of(windows.cbegin(), windows.cend(), [](QWindow *w) {
-        return w->isVisible() && w->title() != PinBoard::overlayTitle;
+        return w->isVisible() && w->title() != PinBoard::overlayTitle &&
+               w->title() != "Omaframe finish card";
       });
-      if (!open && !pins.count() && !pendingNotices && !studio.quickMode() &&
-          !studio.busy() && !studio.delayedCapture() && !video.busy() &&
-          !recorder.active() && pendingReview.isEmpty())
+      if (!open && !pins.count() && !quickCard.active() && !pendingNotices &&
+          !studio.quickMode() && !studio.busy() && !studio.delayedCapture() &&
+          !video.busy() && !recorder.active() && pendingReview.isEmpty())
         QCoreApplication::quit();
     });
   };
+  QObject::connect(&quickCard, &QuickAccessController::dismissed, &app, quitIfIdle);
+  QObject::connect(&quickCard, &QuickAccessController::editRequested, &app,
+                   [&](const Studio::Snapshot &snap) {
+                     if (!studio.reopen(snap))
+                       quitIfIdle();
+                   });
+  QObject::connect(&quickCard, &QuickAccessController::pinRequested, &app,
+                   [&](const Studio::Snapshot &snap, bool withFinish) {
+                     QImage edited = Frame::applyEdits(snap.original, snap.edits);
+                     if (!edited.isNull()) {
+                       const QImage img =
+                           withFinish ? Frame::compose(edited, snap.options) : edited;
+                       pins.add(img.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+                                snap.sourceMonitor.isEmpty() ? snap.monitor : snap.sourceMonitor,
+                                snap.sourceArea);
+                     }
+                     quitIfIdle();
+                   });
   // A finished screenshot's notification opens it in the editor again when
   // clicked, as it was: its marks and finish still editable, not the flat
   // PNG. Omaframe waits for that while the notification is up, at most a
@@ -919,9 +949,13 @@ int main(int argc, char **argv) {
     delayedEditorOrigin = false;
     // Read it before returning to the studio clears the quick state.
     const Studio::Notice notice = studio.finishNotice();
+    const Studio::Snapshot snap = studio.snapshot();
     const auto notifyScreenshot = [&] {
-      if (!notice.summary.isEmpty())
-        notifyEditable(notice);
+      if (notice.summary.isEmpty())
+        return;
+      if (studio.finishCard() && !recorder.active() && quickCard.show(snap))
+        return;
+      notifyEditable(notice);
     };
     hideCaptureSurfaces();
     const bool returning = !recorder.active() && studio.takeReturnToStudio();
@@ -1079,6 +1113,13 @@ int main(int argc, char **argv) {
                        }
                        studio.open(path);
                        showStudioWindow();
+                     } else if (cmd == "clipboard") {
+                       if (!ensureWindow()) {
+                         app.exit(1);
+                         return;
+                       }
+                       studio.openClipboard();
+                       showStudioWindow();
                      }
                    });
   QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
@@ -1166,7 +1207,8 @@ int main(int argc, char **argv) {
           requestNavigation(
               cmd, QUrl::fromLocalFile(request.value("file").toString()));
         else if (cmd == "record" || cmd == "repeat" || cmd == "capture" ||
-                 cmd == "screen" || cmd == "scroll" || cmd == "history")
+                 cmd == "screen" || cmd == "scroll" || cmd == "history" ||
+                 cmd == "clipboard")
           requestNavigation(cmd, {}, seconds, override);
         else
           showStudioWindow();
@@ -1189,6 +1231,8 @@ int main(int argc, char **argv) {
   }
   if (!file.isEmpty())
     studio.open(QUrl::fromLocalFile(file));
+  else if (command == "clipboard")
+    studio.openClipboard();
   if (captureStartup)
     QTimer::singleShot(0, &studio, [&] {
       if (command == "record")

@@ -18,8 +18,9 @@ bool CaptureRequest::cliDelay(const QCommandLineParser &parser, int &seconds,
     return false;
   }
   for (const auto *mode :
-       {"studio", "history", "screen", "repeat", "scroll", "record", "stop-recording",
-        "pause-recording", "resume-recording", "toggle-recording-pause"})
+       {"studio", "history", "clipboard", "screen", "repeat", "scroll",
+        "record", "stop-recording", "pause-recording", "resume-recording",
+        "toggle-recording-pause"})
     if (parser.isSet(mode)) {
       error = "--delay is available with default capture or --capture only.";
       return false;
@@ -63,7 +64,7 @@ bool CaptureRequest::cliOverride(const QCommandLineParser &parser,
     return false;
   }
   for (const auto *mode :
-       {"studio", "history", "scroll", "record", "stop-recording",
+       {"studio", "history", "clipboard", "scroll", "record", "stop-recording",
         "pause-recording", "resume-recording", "toggle-recording-pause"})
     if (parser.isSet(mode)) {
       error = flag + " is available with default capture, --capture, "
@@ -81,7 +82,7 @@ bool CaptureRequest::decode(const QJsonObject &request, QString &command,
                             int &seconds, ChooserOverride &override) {
   command = request.value("command").toString();
   if (!QStringList{"capture", "screen", "repeat", "scroll", "record", "studio", "history",
-                   "open", "stop-recording", "pause-recording",
+                   "clipboard", "open", "stop-recording", "pause-recording",
                    "resume-recording", "toggle-recording-pause"}
            .contains(command))
     return false;

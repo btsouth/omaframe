@@ -456,6 +456,25 @@ void MarkDocument::redactAreas(const QVector<QRectF> &areas) {
   m_selected = -1;
   commit();
 }
+void MarkDocument::highlightAreas(const QVector<QRectF> &areas) {
+  if (locked() || areas.isEmpty())
+    return;
+  const qsizetype room = MaxEdits - m_edits.size();
+  if (room < areas.size()) {
+    emit message("This image has reached the 100-edit limit.");
+    return;
+  }
+  saveHistory();
+  for (const QRectF &area : areas) {
+    const QRectF inside = area.normalized().intersected(QRectF(0, 0, 1, 1));
+    Frame::Edit edit{"highlight", inside.topLeft(), inside.bottomRight()};
+    applyToolDefaults(edit);
+    timeNewMark(edit);
+    m_edits.append(edit);
+  }
+  m_selected = int(m_edits.size()) - 1;
+  commit();
+}
 void MarkDocument::addStroke(const QVariantList &points) {
   if (locked() || points.size() < 2 || m_edits.size() >= MaxEdits)
     return;
