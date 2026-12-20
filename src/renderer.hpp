@@ -56,6 +56,10 @@ struct Options {
   int aspect = 0;
 };
 QStringList styleNames();
+/** Migrates legacy finish indexes from v0.12.1 (`styleVersion < 2`), where
+ *  index 6 was Studio and index 7 was Ambient, so existing settings and drafts
+ *  do not unexpectedly switch to Desktop wallpaper or Ember. */
+int migrateStyle(int style, int styleVersion);
 QRectF cropBounds(const QVector<Edit> &edits);
 /** The source pixels actually displayed, including outward rounding. */
 QRect cropPixels(QSize size, const QVector<Edit> &edits);

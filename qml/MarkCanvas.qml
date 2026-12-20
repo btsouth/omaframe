@@ -157,8 +157,10 @@ Item {
             rawY = mouse.y;
             if (interaction === "resize" && moved) resizeDragged = true;
             shiftHeld = !!(mouse.modifiers & Qt.ShiftModifier);
+            altHeld = !!(mouse.modifiers & Qt.AltModifier);
             resolvePointer();
         }
+        property bool altHeld: false
         function modifierChanged(held) {
             if (!pressed || shiftHeld === held) return;
             shiftHeld = held;
@@ -171,11 +173,19 @@ Item {
             if (event.key === Qt.Key_Shift && !event.isAutoRepeat) {
                 modifierChanged(true);
                 event.accepted = true;
+            } else if (event.key === Qt.Key_Alt && !event.isAutoRepeat && pressed) {
+                altHeld = true;
+                guide.requestPaint();
+                event.accepted = true;
             }
         }
         Keys.onReleased: function(event) {
             if (event.key === Qt.Key_Shift && !event.isAutoRepeat) {
                 modifierChanged(false);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Alt && !event.isAutoRepeat && pressed) {
+                altHeld = false;
+                guide.requestPaint();
                 event.accepted = true;
             }
         }
@@ -330,7 +340,7 @@ Item {
                 if (editSurface.tool === "ocrRegion") {
                     editSurface.ocrRegionRequested(startX / width, startY / height, endX / width, endY / height);
                     editSurface.toolRequested("select");
-                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider) {
+                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider && !drawArea.altHeld) {
                     editSurface.highlightRequested(startX / width, startY / height, endX / width, endY / height, !(mouse.modifiers & Qt.AltModifier));
                 } else if (editSurface.tool === "crop" && editSurface.cropCurrentView) {
                     if (editSurface.doc.cropCurrentView(startX / width, startY / height, endX / width, endY / height))
@@ -399,7 +409,7 @@ Item {
                         c.restore();
                         c.stroke();
                     }
-                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider) {
+                } else if (editSurface.tool === "highlight" && editSurface.snapHighlightProvider && !drawArea.altHeld) {
                     const snapped = editSurface.snapHighlightProvider(x / width, y / height, (x + w) / width, (y + h) / height);
                     if (snapped && snapped.length > 0) {
                         c.setLineDash([]);

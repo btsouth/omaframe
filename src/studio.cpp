@@ -224,7 +224,13 @@ Studio::Studio(ImageStore *store, bool withDemo, bool deferStartupScan)
   QSettings settings;
   const int delay = settings.value("screenshot/delaySeconds", 3).toInt();
   m_delaySeconds = delay == 5 || delay == 10 ? delay : 3;
-  m_options.style = std::clamp(settings.value("style", 0).toInt(), 0, 8);
+  const int styleVersion = settings.value("styleVersion", 1).toInt();
+  int savedStyle = Frame::migrateStyle(settings.value("style", 0).toInt(), styleVersion);
+  if (styleVersion < 2) {
+    settings.setValue("style", savedStyle);
+    settings.setValue("styleVersion", 2);
+  }
+  m_options.style = savedStyle;
   double savedPadding = settings.value("padding", 0.05).toDouble();
   if (settings.value("paddingVersion", 1).toInt() < 2) {
     // Style changes also saved the old default. Keep other saved values.
@@ -257,6 +263,15 @@ Studio::Studio(ImageStore *store, bool withDemo, bool deferStartupScan)
           [this](QScreen *) { emit changed(); });
   connect(qGuiApp, &QGuiApplication::screenRemoved, this,
           [this](QScreen *) { emit changed(); });
+  connect(this, &Studio::changed, this, [this] {
+    if (!m_busy && m_pendingBackdropRefresh && hasImage()) {
+      m_pendingBackdropRefresh = false;
+      QTimer::singleShot(0, this, [this] {
+        if (!m_busy && hasImage())
+          scheduleRender();
+      });
+    }
+  });
   // The scrolling capture runs on its own thread. The control appears only
   // once the first frame is taken, so it is never part of the stitch.
   m_scrollCapture = new ScrollCapture(this);
@@ -327,8 +342,10 @@ QString Studio::recoveryAction() const {
 void Studio::persistOptions() {
   QSettings s;
   // A borrowed style belongs to one screenshot, not to the remembered finish.
-  if (!m_borrowedStyle)
+  if (!m_borrowedStyle) {
     s.setValue("style", m_options.style);
+    s.setValue("styleVersion", 2);
+  }
   s.setValue("padding", m_options.padding);
   s.setValue("paddingVersion", 2);
   s.setValue("aspect", m_options.aspect);
@@ -445,8 +462,14 @@ void Studio::setKeepOriginals(bool value) {
 
 void Studio::refreshDesktopBackdrop() {
   m_thumbsKey.valid = false;
-  if (hasImage() && !m_busy)
-    scheduleRender();
+  if (!hasImage())
+    return;
+  if (m_busy) {
+    m_pendingBackdropRefresh = true;
+    return;
+  }
+  m_pendingBackdropRefresh = false;
+  scheduleRender();
 }
 
 void Studio::scheduleRender() {
@@ -880,6 +903,7 @@ void Studio::saveDraftAsync() {
   for (const auto &edit : markEdits)
     edits.append(Frame::editToJson(edit));
   const QJsonObject document{{"version", 1},
+                             {"styleVersion", 2},
                              {"name", name},
                              {"style", m_options.style},
                              {"padding", m_options.padding},
@@ -1008,7 +1032,7 @@ bool Studio::saveDraftNow() {
   for (const auto &edit : m_marks.edits()) {
     edits.append(Frame::editToJson(edit));
   }
-  const QJsonObject document{{"version", 1}, {"name", m_name},
+  const QJsonObject document{{"version", 1}, {"styleVersion", 2}, {"name", m_name},
                              {"style", m_options.style},
                              {"padding", m_options.padding},
                              {"aspect", m_options.aspect},
@@ -1098,7 +1122,8 @@ void Studio::resumeDraft(const QString &id) {
   m_sourceArea = {};
   m_marks.restore(m_original, std::move(edits),
                   document.value("selected").toInt(-1));
-  m_options.style = std::clamp(document.value("style").toInt(), 0, 8);
+  m_options.style = Frame::migrateStyle(
+      document.value("style").toInt(), document.value("styleVersion").toInt(1));
   // The draft's own finish: resuming it does not change the remembered one.
   m_borrowedStyle = m_options.style != rememberedStyle();
   m_options.padding = std::clamp(document.value("padding").toDouble(0.05), 0.02, 0.22);
@@ -1757,7 +1782,9 @@ void Studio::selected() {
   chooseFinish(style);
 }
 int Studio::rememberedStyle() const {
-  return std::clamp(QSettings().value("style", 0).toInt(), 0, 8);
+  QSettings s;
+  return Frame::migrateStyle(s.value("style", 0).toInt(),
+                             s.value("styleVersion", 1).toInt());
 }
 void Studio::restoreRememberedStyle() {
   if (std::exchange(m_borrowedStyle, false))
@@ -1963,7 +1990,104 @@ Studio::Snapshot Studio::snapshot() const {
           saved ? m_savedPath : m_copyPreview,
           saved,
           m_secrets,
-          m_textRead};
+          m_textRead,
+          m_draftId};
+}
+void Studio::syncSnapshotDraft(const Snapshot &snapshot) {
+  if (snapshot.draftId.isEmpty())
+    return;
+  const QString directory = draftsDirectory();
+  const QString metaPath = directory + "/" + snapshot.draftId + ".json";
+  if (!QFileInfo::exists(metaPath))
+    return;
+  QJsonArray edits;
+  for (const auto &edit : snapshot.edits)
+    edits.append(Frame::editToJson(edit));
+  const QJsonObject document{
+      {"version", 1},
+      {"styleVersion", 2},
+      {"name", snapshot.name.isEmpty() ? QString("Screenshot") : snapshot.name},
+      {"style", snapshot.options.style},
+      {"padding", snapshot.options.padding},
+      {"aspect", snapshot.options.aspect},
+      {"selected", -1},
+      {"savedPath", snapshot.saved ? snapshot.filePath : QString()},
+      {"edits", edits}};
+  const QByteArray serialized =
+      QJsonDocument(document).toJson(QJsonDocument::Compact);
+  QSaveFile file(metaPath);
+  if (file.open(QIODevice::WriteOnly) &&
+      file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+      file.write(serialized) == serialized.size())
+    file.commit();
+  refreshDrafts();
+}
+void Studio::pinSnapshot(const Snapshot &snapshot, bool withFinish) {
+  if (snapshot.original.isNull())
+    return;
+  struct PinResult {
+    QImage image;
+    QString error;
+  };
+  QRectF area;
+  if (!snapshot.sourceArea.isEmpty()) {
+    const QRect crop = Frame::cropPixels(snapshot.original.size(), snapshot.edits);
+    const double w = snapshot.original.width(), h = snapshot.original.height();
+    area = QRectF(snapshot.sourceArea.x() + crop.x() / w * snapshot.sourceArea.width(),
+                  snapshot.sourceArea.y() + crop.y() / h * snapshot.sourceArea.height(),
+                  crop.width() / w * snapshot.sourceArea.width(),
+                  crop.height() / h * snapshot.sourceArea.height());
+  }
+  const QString monitor =
+      snapshot.sourceMonitor.isEmpty() ? snapshot.monitor : snapshot.sourceMonitor;
+  const double displayWidth = snapshot.sourceArea.isEmpty()
+                                  ? 0
+                                  : snapshot.original.width() /
+                                        snapshot.sourceArea.width();
+  ++m_snapshotPinsInFlight;
+  auto *watcher = new QFutureWatcher<PinResult>(this);
+  connect(watcher, &QFutureWatcher<PinResult>::finished, this,
+          [this, watcher, monitor, area, displayWidth] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            m_snapshotPinsInFlight = std::max(0, m_snapshotPinsInFlight - 1);
+            if (!result.error.isEmpty() || result.image.isNull()) {
+              m_status = result.error.isEmpty()
+                             ? "Could not pin screenshot."
+                             : ("Could not pin it: " + result.error);
+              emit changed();
+              emit snapshotPinFinished(false);
+              return;
+            }
+            emit pinRequested(result.image, monitor, area, displayWidth);
+            emit changed();
+            emit snapshotPinFinished(true);
+          });
+  watcher->setFuture(QtConcurrent::run(
+      [source = snapshot.original, edits = snapshot.edits,
+       options = snapshot.options, withFinish] {
+        PinResult result;
+        QString renderError;
+        const QImage edited = Frame::applyEdits(source, edits, true, &renderError);
+        if (edited.isNull()) {
+          result.error = renderError;
+          return result;
+        }
+        if (!withFinish) {
+          result.image =
+              edited.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+          return result;
+        }
+        const QSize output =
+            Frame::outputSize(edited.size(), options, Frame::edgeRoom(edited));
+        if (qint64(output.width()) * output.height() > 80000000) {
+          result.error = "it would exceed 80 megapixels.";
+          return result;
+        }
+        result.image = Frame::compose(edited, options)
+                           .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        return result;
+      }));
 }
 bool Studio::reopen(const Snapshot &snapshot) {
   if (m_busy || m_quickMode || snapshot.original.isNull())
@@ -1984,6 +2108,12 @@ bool Studio::reopen(const Snapshot &snapshot) {
   m_captureMonitor = snapshot.monitor;
   m_sourceMonitor = snapshot.sourceMonitor;
   m_sourceArea = snapshot.sourceArea;
+  if (!snapshot.draftId.isEmpty() &&
+      QFileInfo::exists(draftsDirectory() + "/" + snapshot.draftId + ".json"))
+    m_draftId = snapshot.draftId;
+  if (snapshot.saved && !snapshot.filePath.isEmpty() &&
+      QFileInfo::exists(snapshot.filePath))
+    m_savedPath = snapshot.filePath;
   m_returnToStudio = fromStudio;
   m_quickMode = true;
   m_quickState = "editing";
@@ -2106,6 +2236,25 @@ QString Studio::writeRuntimeCopyPng(const QByteArray &png) {
   for (int i = 6; i < existing.size(); ++i)
     QFile::remove(existing[i].absoluteFilePath());
   return file.fileName();
+}
+void Studio::purgeRuntimeCopyPngs(const QString &keepPath) {
+  const QString runtime =
+      QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+  if (runtime.isEmpty())
+    return;
+  const QString folder = runtime + "/omaframe";
+  const QString keepCanonical =
+      keepPath.isEmpty() ? QString() : QFileInfo(keepPath).absoluteFilePath();
+  const QString copied = folder + "/copied.png";
+  if (QFileInfo::exists(copied) &&
+      QFileInfo(copied).absoluteFilePath() != keepCanonical)
+    QFile::remove(copied);
+  const auto existing = QDir(folder).entryInfoList(
+      {"copy-*.png"}, QDir::Files | QDir::NoSymLinks);
+  for (const QFileInfo &info : existing) {
+    if (info.absoluteFilePath() != keepCanonical)
+      QFile::remove(info.absoluteFilePath());
+  }
 }
 void Studio::pin(bool withFinish) {
   if (m_busy || m_pendingFinish >= 0 || m_original.isNull() ||
@@ -2388,52 +2537,119 @@ bool Studio::openClipboard() {
     return false;
   if (!saveDraftNow())
     return false;
-  QImage image;
-  if (auto *cb = QGuiApplication::clipboard())
-    image = cb->image();
-  if (image.isNull() && !QStandardPaths::findExecutable("wl-paste").isEmpty()) {
-    for (const QString &mime : {"image/png", "image/jpeg", "image/webp", "image/bmp"}) {
-      QProcess paste;
-      paste.start("wl-paste", {"--no-newline", "--type", mime});
-      if (!paste.waitForStarted(1500))
-        break;
-      if (paste.waitForFinished(3000) &&
-          paste.exitStatus() == QProcess::NormalExit &&
-          paste.exitCode() == 0) {
-        const QByteArray data = paste.readAllStandardOutput();
-        QBuffer buf;
-        buf.setData(data);
-        buf.open(QIODevice::ReadOnly);
-        QImageReader reader(&buf);
-        reader.setAutoTransform(true);
-        const QSize size = reader.size();
-        if (size.isValid() && !ScrollUi::withinImageBudget(size)) {
-          m_status = ScrollUi::imageBudgetError(size);
-          emit changed();
-          return false;
-        }
-        image = reader.read();
-        if (!image.isNull())
-          break;
-      }
+  auto finishLoad = [this](QImage image) -> bool {
+    if (image.isNull()) {
+      m_status = "No image on the clipboard.";
+      emit changed();
+      return false;
     }
+    if (!ScrollUi::withinImageBudget(image.size())) {
+      m_status = ScrollUi::imageBudgetError(image.size());
+      emit changed();
+      return false;
+    }
+    image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(1);
+    if (!loadImage(image, "Clipboard image", false))
+      return false;
+    m_status = "Opened image from clipboard.";
+    emit changed();
+    return true;
+  };
+  if (auto *cb = QGuiApplication::clipboard()) {
+    const QImage direct = cb->image();
+    if (!direct.isNull())
+      return finishLoad(direct);
   }
-  if (image.isNull()) {
+  if (QStandardPaths::findExecutable("wl-paste").isEmpty()) {
     m_status = "No image on the clipboard.";
     emit changed();
     return false;
   }
-  if (!ScrollUi::withinImageBudget(image.size())) {
-    m_status = ScrollUi::imageBudgetError(image.size());
-    emit changed();
-    return false;
-  }
-  image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-  image.setDevicePixelRatio(1);
-  if (!loadImage(image, "Clipboard image", false))
-    return false;
-  m_status = "Opened image from clipboard.";
+  // Fall back to wl-paste off the GUI thread with bounded read size and short
+  // timeouts so a slow clipboard owner never freezes the UI.
+  struct PasteResult {
+    QImage image;
+    QString error;
+  };
+  const int generation = ++m_clipboardGeneration;
+  m_busy = true;
+  m_status = "Reading clipboard…";
   emit changed();
+  auto *watcher = new QFutureWatcher<PasteResult>(this);
+  connect(watcher, &QFutureWatcher<PasteResult>::finished, this,
+          [this, watcher, generation, finishLoad] {
+            const PasteResult r = watcher->result();
+            watcher->deleteLater();
+            if (generation != m_clipboardGeneration)
+              return;
+            m_busy = false;
+            if (!r.error.isEmpty()) {
+              m_status = r.error;
+              emit changed();
+              return;
+            }
+            finishLoad(r.image);
+          });
+  watcher->setFuture(QtConcurrent::run([] {
+    PasteResult result;
+    constexpr qint64 maxBytes = 64 * 1024 * 1024;
+    for (const QString &mime :
+         {"image/png", "image/jpeg", "image/webp", "image/bmp"}) {
+      QProcess paste;
+      paste.start("wl-paste", {"--no-newline", "--type", mime});
+      if (!paste.waitForStarted(1000))
+        break;
+      QByteArray data;
+      QElapsedTimer timer;
+      timer.start();
+      bool overflow = false;
+      while (paste.state() != QProcess::NotRunning && timer.elapsed() < 1500) {
+        paste.waitForReadyRead(100);
+        const QByteArray chunk = paste.readAllStandardOutput();
+        if (data.size() + chunk.size() > maxBytes) {
+          overflow = true;
+          paste.kill();
+          paste.waitForFinished(500);
+          break;
+        }
+        data.append(chunk);
+      }
+      if (paste.state() != QProcess::NotRunning) {
+        paste.kill();
+        paste.waitForFinished(500);
+        continue;
+      }
+      if (overflow) {
+        result.error = "Clipboard image exceeds the 64 MB limit.";
+        return result;
+      }
+      if (paste.exitStatus() != QProcess::NormalExit || paste.exitCode() != 0 ||
+          data.isEmpty())
+        continue;
+      const QByteArray tail = paste.readAllStandardOutput();
+      if (data.size() + tail.size() > maxBytes) {
+        result.error = "Clipboard image exceeds the 64 MB limit.";
+        return result;
+      }
+      data.append(tail);
+      QBuffer buf(&data);
+      buf.open(QIODevice::ReadOnly);
+      QImageReader reader(&buf);
+      reader.setAutoTransform(true);
+      const QSize size = reader.size();
+      if (size.isValid() && !ScrollUi::withinImageBudget(size)) {
+        result.error = ScrollUi::imageBudgetError(size);
+        return result;
+      }
+      QImage img = reader.read();
+      if (!img.isNull()) {
+        result.image = std::move(img);
+        return result;
+      }
+    }
+    return result;
+  }));
   return true;
 }
 
@@ -2504,6 +2720,8 @@ QVariantList Studio::snapHighlightRects(double x1, double y1, double x2,
 void Studio::highlightRegion(double x1, double y1, double x2, double y2,
                              bool snap) {
   if (m_busy || m_original.isNull())
+    return;
+  if (QLineF(QPointF(x1, y1), QPointF(x2, y2)).length() < 0.006)
     return;
   if (snap && !m_words.isEmpty()) {
     const QVariantList snapped = snapHighlightRects(x1, y1, x2, y2);

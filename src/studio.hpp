@@ -204,11 +204,19 @@ public:
     bool saved = false;
     QVector<QRectF> secrets;
     bool textRead = false;
+    QString draftId;
   };
   Snapshot snapshot() const;
   /** Opens `snapshot` in the quick editor, as if E had been pressed on its
    *  finish chooser. False while another capture is under way. */
   bool reopen(const Snapshot &snapshot);
+  /** Updates the persisted draft JSON for a finished snapshot when modified
+   *  outside the main editor (e.g. Finish Card style switch or Hide secrets). */
+  void syncSnapshotDraft(const Snapshot &snapshot);
+  /** Pins an already-captured snapshot using the same off-GUI worker, crop
+   *  geometry, 80 MP guard, and fractional display scale as Studio::pin(). */
+  void pinSnapshot(const Snapshot &snapshot, bool withFinish);
+  bool pinningSnapshot() const { return m_snapshotPinsInFlight > 0; }
   QString recoveryAction() const;
   QString originalsSummary() const { return m_originalsSummary; }
   int originalsCount() const { return m_originalsCount; }
@@ -388,6 +396,10 @@ public:
                                    bool snap = true);
   /** Writes a unique immutable runtime PNG for clipboard-only previews/drags. */
   static QString writeRuntimeCopyPng(const QByteArray &png);
+  /** Removes stale runtime preview/copy PNGs (`copied.png` and `copy-*.png`)
+   *  other than `keepPath` so redacted or dismissed captures leave no
+   *  unredacted copies behind in `$XDG_RUNTIME_DIR/omaframe`. */
+  static void purgeRuntimeCopyPngs(const QString &keepPath = {});
   Q_INVOKABLE void cancelTextCopy();
 signals:
   void changed();
@@ -423,6 +435,7 @@ signals:
    *  pixels as captured, or zero. */
   void pinRequested(const QImage &image, const QString &monitor, const QRectF &area,
                     double displayWidth);
+  void snapshotPinFinished(bool ok);
 
 private:
   friend class DelayTest;
@@ -529,6 +542,9 @@ private:
   int m_revision = 0, m_generation = 0;
   int m_originalsCount = 0;
   bool m_busy = false, m_rendering = false, m_demo = true;
+  bool m_pendingBackdropRefresh = false;
+  int m_clipboardGeneration = 0;
+  int m_snapshotPinsInFlight = 0;
   bool m_quickMode = false, m_recordingSelection = false;
   bool m_captureBarHidden = false;
   int m_delaySeconds = 3;
