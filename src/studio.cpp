@@ -2437,6 +2437,26 @@ bool Studio::openClipboard() {
   return true;
 }
 
+bool Studio::openImage(const QImage &image, const QString &name) {
+  cancelPendingAccept();
+  if (m_busy || image.isNull())
+    return false;
+  if (!saveDraftNow())
+    return false;
+  if (!ScrollUi::withinImageBudget(image.size())) {
+    m_status = ScrollUi::imageBudgetError(image.size());
+    emit changed();
+    return false;
+  }
+  QImage clean = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  clean.setDevicePixelRatio(1);
+  if (!loadImage(clean, name.isEmpty() ? "Video frame" : name, false))
+    return false;
+  m_status = "Grabbed video frame.";
+  emit changed();
+  return true;
+}
+
 QVariantList Studio::snapHighlightRects(double x1, double y1, double x2,
                                         double y2) const {
   QVariantList out;

@@ -69,6 +69,20 @@ bool Video::validEditState(const QVariantMap &state) const {
   }
   return true;
 }
+bool Video::edited() const {
+  if (m_source.isEmpty())
+    return false;
+  const double start = m_editState.value("clipStart", 0.0).toDouble();
+  const double end = m_editState.value("clipEnd", m_duration).toDouble();
+  const bool cameraVisible =
+      !m_cameraSource.isEmpty() && m_cameraLayout.value("visible").toBool();
+  return m_marks.hasCrop() || !m_marks.edits().isEmpty() ||
+         start > 0.001 || end < m_duration - 0.001 ||
+         m_editState.value("muted").toBool() ||
+         !m_editState.value("cuts").toList().isEmpty() ||
+         cameraVisible || frameActive() ||
+         m_maxOutputHeight > 0 || m_targetSizeMb > 0;
+}
 void Video::setEditState(const QVariantMap &state) {
   if (m_busy || m_source.isEmpty() || !validEditState(state) ||
       m_editState == state)
@@ -76,6 +90,7 @@ void Video::setEditState(const QVariantMap &state) {
   m_editState = state;
   m_draftDeleted = false;
   m_draftTimer.start();
+  emit changed();
 }
 void Video::recordSavedSignature(const QString &signature) {
   m_savedSignature = signature;
@@ -95,15 +110,9 @@ bool Video::saveDraftNow() {
   const QString signature = m_editState.value("signature").toString();
   if (signature.isEmpty())
     return false;
-  const bool edited =
-      m_marks.hasCrop() || !m_marks.edits().isEmpty() ||
-      m_editState.value("clipStart").toDouble() > 0.001 ||
-      m_editState.value("clipEnd").toDouble() < m_duration - 0.001 ||
-      m_editState.value("muted").toBool() ||
-      !m_editState.value("cuts").toList().isEmpty() ||
-      !m_cameraSource.isEmpty();
+  const bool isEdited = edited() || !m_cameraSource.isEmpty();
   m_draftId = idFor(m_source);
-  if (!edited) {
+  if (!isEdited) {
     QFile::remove(directory() + "/" + m_draftId + ".json");
     m_draftSignature = signature;
     refreshDrafts();
@@ -125,6 +134,12 @@ bool Video::saveDraftNow() {
   QJsonArray edits;
   for (const auto &edit : m_marks.edits())
     edits.append(Frame::editToJson(edit));
+  const QJsonObject frameObj{{"enabled", m_frameEnabled},
+                             {"style", m_frameStyle},
+                             {"aspect", m_frameAspect},
+                             {"padding", m_framePadding},
+                             {"maxOutputHeight", m_maxOutputHeight},
+                             {"targetSizeMb", m_targetSizeMb}};
   const QJsonObject document{
       {"version", 1},
       {"name", m_name},
@@ -134,6 +149,7 @@ bool Video::saveDraftNow() {
       {"state", QJsonObject::fromVariantMap(m_editState)},
       {"edits", edits},
       {"cameraLayout", QJsonObject::fromVariantMap(m_cameraLayout)},
+      {"frame", frameObj},
       {"savedPath", m_saved},
       {"savedSignature", m_savedSignature}};
   QSaveFile file(directory() + "/" + m_draftId + ".json");
@@ -223,6 +239,19 @@ void Video::restorePendingDraft() {
   m_marks.restore(frame, std::move(edits), -1);
   m_editState = state;
   setCameraLayout(doc.value("cameraLayout").toObject().toVariantMap());
+  if (doc.contains("frame") && doc.value("frame").isObject()) {
+    const QJsonObject frameObj = doc.value("frame").toObject();
+    m_frameEnabled = frameObj.value("enabled").toBool(false);
+    m_frameStyle = std::clamp(frameObj.value("style").toInt(m_frameStyle), 0, 8);
+    m_frameAspect = std::clamp(frameObj.value("aspect").toInt(0), 0, 4);
+    m_framePadding =
+        std::clamp(frameObj.value("padding").toDouble(0.06), 0.02, 0.22);
+    const int cap = frameObj.value("maxOutputHeight").toInt(0);
+    m_maxOutputHeight = cap == 1080 ? 1080 : 0;
+    const int targetMb = frameObj.value("targetSizeMb").toInt(0);
+    m_targetSizeMb = (targetMb == 10 || targetMb == 25) ? targetMb : 0;
+    renderFramePreview();
+  }
   m_draftSignature = state.value("signature").toString();
   m_saved = doc.value("savedPath").toString();
   if (!QFileInfo::exists(m_saved))
@@ -258,30 +287,42 @@ void Video::setCameraLayout(const QVariantMap &layout) {
                y = layout.value("y", 0.72).toDouble();
   if (!std::isfinite(width) || !std::isfinite(x) || !std::isfinite(y))
     return;
+  QString shape = layout.value("shape", m_cameraLayout.value("shape", "rect")).toString();
+  if (!QStringList{"rect", "rounded", "squircle", "circle"}.contains(shape))
+    shape = "rect";
+  const bool mirror = layout.value("mirror", m_cameraLayout.value("mirror", false)).toBool();
+  const bool square = shape == "circle" || shape == "squircle";
   const double w = std::clamp(width, 0.12, 0.5);
-  const double h =
-      outputSize().isEmpty()
-          ? w
-          : w * outputSize().width() / outputSize().height() * 9.0 / 16;
+  const QSize canvas = framedCanvasSize();
+  const double ratio = square ? 1.0 : (9.0 / 16.0);
+  const double h = canvas.isEmpty()
+                       ? w
+                       : w * canvas.width() / std::max(1, canvas.height()) * ratio;
   const QVariantMap next{{"visible", layout.value("visible", true).toBool()},
                          {"width", w},
                          {"x", std::clamp(x, 0., 1. - w)},
-                         {"y", std::clamp(y, 0., std::max(0., 1. - h))}};
+                         {"y", std::clamp(y, 0., std::max(0., 1. - h))},
+                         {"shape", shape},
+                         {"mirror", mirror}};
   if (next == m_cameraLayout)
     return;
   m_cameraLayout = next;
   emit changed();
 }
 QRectF Video::cameraBounds() const {
-  const QSize size = outputSize();
+  const QSize size = framedCanvasSize();
   if (size.isEmpty())
     return {};
+  const QString shape = m_cameraLayout.value("shape", "rect").toString();
+  const bool square = shape == "circle" || shape == "squircle";
+  const double maxWidth = square ? double(std::min(size.width(), size.height()))
+                                 : std::min(double(size.width()), double(size.height()) * 16.0 / 9.0);
   const int width = std::max(
-      2, int(std::min(
-             {m_cameraLayout.value("width", 0.24).toDouble() * size.width(),
-              double(size.width()), double(size.height()) * 16 / 9})) /
+      2, int(std::min(m_cameraLayout.value("width", 0.24).toDouble() * size.width(),
+                      maxWidth)) /
              2 * 2);
-  const int height = std::max(2, int(width * 9.0 / 16) / 2 * 2);
+  const int height =
+      square ? width : std::max(2, int(width * 9.0 / 16.0) / 2 * 2);
   const int x =
       std::clamp(int(m_cameraLayout.value("x", 0.74).toDouble() * size.width()),
                  0, std::max(0, size.width() - width));
@@ -295,8 +336,12 @@ void Video::readCameraTrack() {
   m_cameraSource = QUrl();
   m_cameraWarning.clear();
   m_cameraDuration = 0;
-  m_cameraLayout = {
-      {"visible", false}, {"width", 0.24}, {"x", 0.74}, {"y", 0.72}};
+  m_cameraLayout = {{"visible", false},
+                    {"width", 0.24},
+                    {"x", 0.74},
+                    {"y", 0.72},
+                    {"shape", "rect"},
+                    {"mirror", false}};
   const auto doc = read(m_source.toLocalFile() + ".camera.json");
   if (doc.value("version").toInt() == 1 &&
       doc.value("missing").toBool()) {

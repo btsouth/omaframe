@@ -252,13 +252,14 @@ int main(int argc, char **argv) {
     QGuiApplication::setPalette(palette);
   };
   applyPalette();
-  auto syncDesktopBackdrop = [&theme, &studio] {
+  auto syncDesktopBackdrop = [&theme, &studio, &video] {
     const Frame::DesktopBackdrop next{theme.wallpaperPath(), theme.background(),
                                       theme.accent(), true};
     if (next == Frame::desktopBackdrop())
       return;
     Frame::setDesktopBackdrop(next);
     studio.refreshDesktopBackdrop();
+    video.refreshDesktopBackdrop();
   };
   syncDesktopBackdrop();
   QObject::connect(&theme, &OmarchyTheme::changed, &app, [&] {
@@ -320,6 +321,17 @@ int main(int argc, char **argv) {
     window = qobject_cast<QQuickWindow *>(engine.rootObjects().last());
     return window != nullptr;
   };
+  QObject::connect(&video, &Video::frameGrabbed, &app,
+                   [&](const QImage &image, const QString &name) {
+                     if (!studio.openImage(image, name))
+                       return;
+                     if (ensureWindow()) {
+                       window->setProperty("videoMode", false);
+                       window->setProperty("editing", false);
+                       window->show();
+                       window->requestActivate();
+                     }
+                   });
   auto ensureChooser = [&]() -> bool {
     if (chooser)
       return true;

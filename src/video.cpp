@@ -12,6 +12,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
@@ -203,6 +205,7 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
   });
   connect(&m_marks, &MarkDocument::edited, this, [this](bool modified) {
     renderOverlays();
+    renderFramePreview();
     emit changed();
     if (modified && !m_source.isEmpty()) {
       m_draftDeleted = false;
@@ -215,6 +218,10 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
                                        QStandardPaths::MoviesLocation) +
                                        "/Omaframe")
           .toString();
+  m_frameStyle = std::clamp(QSettings().value("video/frameStyle", 2).toInt(), 0, 8);
+  m_frameAspect = std::clamp(QSettings().value("video/frameAspect", 0).toInt(), 0, 4);
+  m_framePadding =
+      std::clamp(QSettings().value("video/framePadding", 0.06).toDouble(), 0.02, 0.22);
   if (deferStartupScan) {
     QTimer::singleShot(250, this, &Video::ensureStartupMetadata);
   } else {
@@ -281,6 +288,18 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
                           QFile::remove(m_temporary);
                           m_status = "Export cancelled. Your recording is unchanged.";
                         } else if (!valid) {
+                          const qint64 limitBytes = qint64(m_targetSizeMb) * 1024 * 1024;
+                          const qint64 actualBytes = QFileInfo(m_temporary).size();
+                          if (!m_gifExport && m_targetSizeMb > 0 &&
+                              m_exportBitrateScale > 0.8 && actualBytes > limitBytes) {
+                            QFile::remove(m_temporary);
+                            const double tighter = std::clamp(
+                                double(limitBytes) / double(std::max<qint64>(1, actualBytes)) * 0.88,
+                                0.45, 0.78);
+                            exportEditedAs(m_exportStart, m_exportEnd, m_muteExport,
+                                           m_exportRemovedRanges, false, tighter);
+                            return;
+                          }
                           QFile::remove(m_temporary);
                           m_status = "The exported video could not be played. "
                                      "Your original recording is unchanged.";
@@ -318,8 +337,14 @@ Video::Video(QObject *parent, bool deferStartupScan) : QObject(parent) {
               watcher->setFuture(QtConcurrent::run(
                   [path = m_temporary, expected = m_exportDuration,
                    gif = m_gifExport,
-                   expectedAudio = m_muteExport ? 0 : m_audioTracks] {
-                    if (QFileInfo(path).size() < (gif ? 16 : 1024))
+                   expectedAudio = m_muteExport ? 0 : m_audioTracks,
+                   maxBytes = (!m_gifExport && m_targetSizeMb > 0)
+                                  ? qint64(m_targetSizeMb) * 1024 * 1024
+                                  : qint64(0)] {
+                    const qint64 fileSize = QFileInfo(path).size();
+                    if (fileSize < (gif ? 16 : 1024))
+                      return false;
+                    if (maxBytes > 0 && fileSize > maxBytes)
                       return false;
                     QProcess probe;
                     probe.start("ffprobe", {"-v", "error", "-show_entries",
@@ -436,8 +461,14 @@ void Video::open(const QUrl &url) {
                            {"clipEnd", m_duration},
                            {"muted", false},
                            {"cuts", QVariantList{}}};
+            m_frameEnabled = false;
+            m_maxOutputHeight = 0;
+            m_targetSizeMb = 0;
+            m_adaptiveHue = QColor();
+            m_desktopBackdrop = Frame::desktopBackdrop();
             readCameraTrack();
             restorePendingDraft();
+            renderFramePreview();
             makeThumbnails();
             emit changed();
             emit loaded();
@@ -517,6 +548,14 @@ void Video::makeThumbnails() {
               return;
             m_thumbnails = watcher->result();
             m_thumbnailsLoading = false;
+            if (!m_adaptiveHue.isValid() && !m_thumbnails.isEmpty()) {
+              const QImage sample(QUrl(m_thumbnails.first()).toLocalFile());
+              if (!sample.isNull()) {
+                m_adaptiveHue = Frame::dominantHue(sample);
+                if (frameActive() && m_frameStyle == 4)
+                  renderFramePreview();
+              }
+            }
             emit changed();
           });
   watcher->setFuture(QtConcurrent::run([dir = m_thumbnailDir->path(),
@@ -674,19 +713,283 @@ bool Video::writeOverlays(QStringList &inputs, QVector<VideoOverlay> &overlays) 
   }
   return true;
 }
+namespace {
+QImage renderCameraMask(QSize size, const QString &shape) {
+  QImage img(size, QImage::Format_ARGB32_Premultiplied);
+  if (img.isNull())
+    return {};
+  img.fill(Qt::transparent);
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  p.setBrush(Qt::white);
+  const QRectF r(0, 0, size.width(), size.height());
+  if (shape == "circle") {
+    p.drawEllipse(r);
+  } else if (shape == "squircle") {
+    const double rad = std::min(r.width(), r.height()) * 0.28;
+    p.drawRoundedRect(r, rad, rad);
+  } else if (shape == "rounded") {
+    const double rad = std::min(r.width(), r.height()) * 0.14;
+    p.drawRoundedRect(r, rad, rad);
+  } else {
+    p.fillRect(img.rect(), Qt::white);
+  }
+  return img;
+}
+
+QImage renderCameraBorder(QSize size, const QString &shape) {
+  QImage img(size, QImage::Format_ARGB32_Premultiplied);
+  if (img.isNull())
+    return {};
+  img.fill(Qt::transparent);
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
+  const double stroke = std::max(1.5, std::min(size.width(), size.height()) * 0.012);
+  const QRectF r(stroke / 2.0, stroke / 2.0, size.width() - stroke,
+                 size.height() - stroke);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen(QColor(255, 255, 255, 140), stroke));
+  if (shape == "circle") {
+    p.drawEllipse(r);
+  } else if (shape == "squircle") {
+    const double rad = std::min(r.width(), r.height()) * 0.28;
+    p.drawRoundedRect(r, rad, rad);
+  } else if (shape == "rounded") {
+    const double rad = std::min(r.width(), r.height()) * 0.14;
+    p.drawRoundedRect(r, rad, rad);
+  }
+  return img;
+}
+} // namespace
+
+Frame::Options Video::frameOptions() const {
+  return {frameActive() ? m_frameStyle : 8, m_framePadding, m_frameAspect};
+}
+
+Frame::Layout Video::computeFrameLayout(int maxEdge) const {
+  const QSize cropped = outputSize();
+  if (cropped.isEmpty())
+    return {};
+  int effectiveMax = maxEdge;
+  if (m_maxOutputHeight > 0) {
+    // Cap long edge to 1920 for 1080p (or 1080 height in landscape/portrait).
+    const int capEdge = m_frameAspect == 4 ? 1920 : 1920;
+    effectiveMax = effectiveMax > 0 ? std::min(effectiveMax, capEdge) : capEdge;
+  }
+  return Frame::computeLayout(cropped, frameOptions(), effectiveMax, 0, true);
+}
+
+QSize Video::framedCanvasSize() const {
+  const Frame::Layout layout = computeFrameLayout();
+  return layout.canvasSize.isEmpty() ? outputSize() : layout.canvasSize;
+}
+
+QRectF Video::framedCardRect() const {
+  const Frame::Layout layout = computeFrameLayout();
+  if (layout.canvasSize.isEmpty() || layout.raw)
+    return {0, 0, 1, 1};
+  return {layout.cardRect.x() / layout.canvasSize.width(),
+          layout.cardRect.y() / layout.canvasSize.height(),
+          layout.cardRect.width() / layout.canvasSize.width(),
+          layout.cardRect.height() / layout.canvasSize.height()};
+}
+
+void Video::renderFramePreview() {
+  if (!m_store)
+    return;
+  if (!frameActive() || m_frameSize.isEmpty()) {
+    m_store->put("frame-overlay", {});
+    ++m_frameRevision;
+    return;
+  }
+  const Frame::Layout layout = computeFrameLayout(1280);
+  const Frame::Assets assets =
+      Frame::renderAssets(layout, frameOptions(), m_adaptiveHue, nullptr,
+                          &m_desktopBackdrop);
+  m_store->put("frame-overlay", assets.overlay);
+  ++m_frameRevision;
+}
+
+void Video::refreshDesktopBackdrop() {
+  m_desktopBackdrop = Frame::desktopBackdrop();
+  if (frameActive() && m_frameStyle == 6) {
+    renderFramePreview();
+    emit changed();
+  }
+}
+
+void Video::setFrameEnabled(bool enabled) {
+  if (m_busy || m_frameEnabled == enabled)
+    return;
+  m_frameEnabled = enabled;
+  if (enabled && m_frameStyle == 8)
+    m_frameStyle = 2;
+  renderFramePreview();
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+void Video::setFrameStyle(int style) {
+  if (m_busy)
+    return;
+  style = std::clamp(style, 0, 8);
+  const bool nextEnabled = style != 8;
+  if (m_frameStyle == style && m_frameEnabled == nextEnabled)
+    return;
+  m_frameStyle = style;
+  m_frameEnabled = nextEnabled;
+  if (nextEnabled)
+    QSettings().setValue("video/frameStyle", style);
+  renderFramePreview();
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+void Video::setFrameAspect(int aspect) {
+  if (m_busy)
+    return;
+  aspect = std::clamp(aspect, 0, 4);
+  if (m_frameAspect == aspect)
+    return;
+  m_frameAspect = aspect;
+  QSettings().setValue("video/frameAspect", aspect);
+  renderFramePreview();
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+void Video::setFramePadding(double padding) {
+  if (m_busy || !std::isfinite(padding))
+    return;
+  padding = std::clamp(padding, 0.02, 0.22);
+  if (qFuzzyCompare(m_framePadding + 1.0, padding + 1.0))
+    return;
+  m_framePadding = padding;
+  QSettings().setValue("video/framePadding", padding);
+  renderFramePreview();
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+void Video::setMaxOutputHeight(int height) {
+  if (m_busy)
+    return;
+  const int next = height == 1080 ? 1080 : 0;
+  if (m_maxOutputHeight == next)
+    return;
+  m_maxOutputHeight = next;
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+void Video::setTargetSizeMb(int mb) {
+  if (m_busy)
+    return;
+  const int next = (mb == 10 || mb == 25) ? mb : 0;
+  if (m_targetSizeMb == next)
+    return;
+  m_targetSizeMb = next;
+  if (!m_source.isEmpty()) {
+    m_draftDeleted = false;
+    m_draftTimer.start();
+  }
+  emit changed();
+}
+
+bool Video::hasOmacut() const {
+  return !QStandardPaths::findExecutable("omacut").isEmpty();
+}
+
+bool Video::openInOmacut() {
+  const QString target =
+      !m_saved.isEmpty() && QFileInfo::exists(m_saved)
+          ? m_saved
+          : m_source.toLocalFile();
+  if (target.isEmpty() || !hasOmacut())
+    return false;
+  return QProcess::startDetached("omacut", {target});
+}
+
+void Video::grabFrame(double atSeconds) {
+  if (m_busy || m_source.isEmpty())
+    return;
+  const double clamped = std::clamp(atSeconds, 0.0, std::max(0.0, m_duration));
+  const QString file = m_source.toLocalFile();
+  const QVector<Frame::Edit> allEdits = m_marks.edits();
+  const double dur = m_duration;
+  const QString baseName = QFileInfo(file).completeBaseName();
+  auto *watcher = new QFutureWatcher<QImage>(this);
+  connect(watcher, &QFutureWatcher<QImage>::finished, this,
+          [this, watcher, baseName] {
+            const QImage img = watcher->result();
+            watcher->deleteLater();
+            if (img.isNull()) {
+              m_status = "Could not grab a screenshot of this frame.";
+              emit changed();
+              return;
+            }
+            emit frameGrabbed(img, baseName + " frame");
+          });
+  watcher->setFuture(QtConcurrent::run([file, clamped, allEdits, dur] {
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg",
+                 {"-hide_banner", "-loglevel", "error", "-nostdin", "-ss",
+                  QString::number(clamped, 'f', 3), "-i", file, "-frames:v",
+                  "1", "-f", "image2pipe", "-vcodec", "png", "-"});
+    if (!ffmpeg.waitForFinished(10000) ||
+        ffmpeg.exitStatus() != QProcess::NormalExit ||
+        ffmpeg.exitCode() != 0) {
+      ffmpeg.kill();
+      ffmpeg.waitForFinished();
+      return QImage{};
+    }
+    QImage frame;
+    if (!frame.loadFromData(ffmpeg.readAllStandardOutput(), "PNG"))
+      return QImage{};
+    QVector<Frame::Edit> visible;
+    for (const Frame::Edit &e : allEdits) {
+      if (e.type == "crop") {
+        visible.append(e);
+        continue;
+      }
+      const double end = e.end < 0 ? dur : e.end;
+      if (clamped >= e.start && (clamped < end || end >= dur))
+        visible.append(e);
+    }
+    return visible.isEmpty() ? frame : Frame::applyEdits(frame, visible, true);
+  }));
+}
+
 void Video::exportClip(double start, double end, bool mute) {
   exportEdited(start, end, mute, {});
 }
 void Video::exportEdited(double start, double end, bool mute,
                          const QVariantList &removedRanges) {
-  exportEditedAs(start, end, mute, removedRanges, false);
+  exportEditedAs(start, end, mute, removedRanges, false, 1.0);
 }
 void Video::exportGif(double start, double end,
                       const QVariantList &removedRanges) {
-  exportEditedAs(start, end, true, removedRanges, true);
+  exportEditedAs(start, end, true, removedRanges, true, 1.0);
 }
 void Video::exportEditedAs(double start, double end, bool mute,
-                           const QVariantList &removedRanges, bool gif) {
+                           const QVariantList &removedRanges, bool gif,
+                           double bitrateScale) {
   if (m_busy || m_source.isEmpty())
     return;
   if (!std::isfinite(start) || !std::isfinite(end) || start < 0 ||
@@ -774,6 +1077,10 @@ void Video::exportEditedAs(double start, double end, bool mute,
   m_gifExport = gif;
   m_exportDuration = outputDuration;
   m_muteExport = mute;
+  m_exportStart = start;
+  m_exportEnd = end;
+  m_exportRemovedRanges = removedRanges;
+  m_exportBitrateScale = bitrateScale;
   m_cancelled = false;
   m_progress = 0;
   m_error.clear();
@@ -792,12 +1099,18 @@ void Video::exportEditedAs(double start, double end, bool mute,
       !videoMarkFilters(marks, m_frameSize, 0, "[0:v:0]", "[marked]", overlays)
            .isEmpty();
   // A clip beginning at the first frame can be shortened at the end without
-  // re-encoding. Start trims, middle cuts and marks need new frames.
+  // re-encoding. Start trims, middle cuts, framing, caps and marks need new frames.
   const bool cameraVisible =
       !m_cameraSource.isEmpty() && m_cameraLayout.value("visible").toBool();
-  const bool composed = m_marks.hasCrop() || cameraVisible;
-  const bool streamCopy = !gif && !marked && !composed && kept.size() == 1 &&
-                          m_copyCompatible && start <= 0.001;
+  const bool framed = frameActive();
+  const Frame::Layout layout = computeFrameLayout();
+  const bool resized = !framed && !layout.canvasSize.isEmpty() &&
+                       layout.canvasSize != outputSize();
+  const bool sizeTargeted = !gif && m_targetSizeMb > 0;
+  const bool composed = m_marks.hasCrop() || cameraVisible || framed || resized;
+  const bool streamCopy = !gif && !marked && !composed && !sizeTargeted &&
+                          kept.size() == 1 && m_copyCompatible &&
+                          start <= 0.001;
   if (streamCopy)
     m_status = "Saving the original quality without re-encoding…";
   emit changed();
@@ -815,7 +1128,91 @@ void Video::exportEditedAs(double start, double end, bool mute,
     m_encoder.start("ffmpeg", args);
     return;
   }
+
+  auto appendVideoEncodeArgs = [&](QStringList &args, bool hasAudio) {
+    if (gif) {
+      args << "-c:v" << "gif" << "-loop" << "0";
+      return;
+    }
+    args << "-c:v" << "libx264" << "-preset" << "veryfast";
+    if (sizeTargeted) {
+      const double targetBytes =
+          double(m_targetSizeMb) * 1024.0 * 1024.0 * 0.88 * bitrateScale;
+      const double audioBps = (hasAudio && !mute) ? 96000.0 : 0.0;
+      const double totalBps =
+          (targetBytes * 8.0) / std::max(0.25, m_exportDuration);
+      const int videoKbps =
+          std::clamp(int((totalBps - audioBps) / 1000.0), 150, 25000);
+      const int maxKbps = std::max(videoKbps + 64, int(videoKbps * 1.35));
+      args << "-b:v" << QString("%1k").arg(videoKbps) << "-maxrate"
+           << QString("%1k").arg(maxKbps) << "-bufsize"
+           << QString("%1k").arg(videoKbps * 2);
+    } else {
+      args << "-crf" << "16";
+    }
+    args << "-pix_fmt" << "yuv420p" << "-movflags" << "+faststart";
+  };
+
   if (gif || kept.size() > 1 || composed) {
+    QStringList extraInputs;
+    int nextInput = 1 + (marked ? int(overlays.size()) : 0);
+
+    // Prepare static PNG assets (frame overlay, webcam mask/border) if needed.
+    int frameOverlayInput = -1;
+    if (framed) {
+      if (!m_overlayDir)
+        m_overlayDir = std::make_unique<QTemporaryDir>();
+      const Frame::Assets assets =
+          Frame::renderAssets(layout, frameOptions(), m_adaptiveHue, nullptr,
+                              &m_desktopBackdrop);
+      const QString framePath = m_overlayDir->filePath("frame-overlay.png");
+      if (!m_overlayDir->isValid() || assets.overlay.isNull() ||
+          !assets.overlay.save(framePath, "PNG")) {
+        m_busy = false;
+        m_status = "Could not prepare the video frame overlay.";
+        emit changed();
+        emit exportFailed();
+        return;
+      }
+      frameOverlayInput = nextInput++;
+      extraInputs << "-i" << framePath;
+    }
+
+    int cameraInput = -1, cameraMaskInput = -1, cameraBorderInput = -1;
+    QString cameraShape = m_cameraLayout.value("shape", "rect").toString();
+    const bool cameraMirror = m_cameraLayout.value("mirror", false).toBool();
+    const QSize canvasSize = framedCanvasSize();
+    int camW = 0, camH = 0, camX = 0, camY = 0;
+    if (cameraVisible) {
+      cameraInput = nextInput++;
+      extraInputs << "-i" << m_cameraSource.toLocalFile();
+      const QRectF bounds = cameraBounds();
+      camW = std::max(2, qRound(bounds.width() * canvasSize.width()) / 2 * 2);
+      camH = std::max(2, qRound(bounds.height() * canvasSize.height()) / 2 * 2);
+      camX = std::clamp(qRound(bounds.x() * canvasSize.width()), 0,
+                        std::max(0, canvasSize.width() - camW));
+      camY = std::clamp(qRound(bounds.y() * canvasSize.height()), 0,
+                        std::max(0, canvasSize.height() - camH));
+      if (cameraShape != "rect") {
+        if (!m_overlayDir)
+          m_overlayDir = std::make_unique<QTemporaryDir>();
+        const QImage maskImg = renderCameraMask({camW, camH}, cameraShape);
+        const QImage borderImg = renderCameraBorder({camW, camH}, cameraShape);
+        const QString maskPath = m_overlayDir->filePath("camera-mask.png");
+        const QString borderPath = m_overlayDir->filePath("camera-border.png");
+        if (m_overlayDir->isValid() && !maskImg.isNull() &&
+            maskImg.save(maskPath, "PNG") && !borderImg.isNull() &&
+            borderImg.save(borderPath, "PNG")) {
+          cameraMaskInput = nextInput++;
+          extraInputs << "-i" << maskPath;
+          cameraBorderInput = nextInput++;
+          extraInputs << "-i" << borderPath;
+        } else {
+          cameraShape = "rect";
+        }
+      }
+    }
+
     QStringList filters = videoMarkFilters(marks, m_frameSize, 0, "[0:v:0]",
                                            "[marked]", overlays);
     QString base = marked ? "[marked]" : "[0:v:0]";
@@ -829,21 +1226,67 @@ void Video::exportEditedAs(double start, double end, bool mute,
                      .arg(crop.y());
       base = "[cropped]";
     }
-    if (cameraVisible) {
-      const QRectF bounds = cameraBounds();
-      const QSize size = outputSize();
-      const int w = qRound(bounds.width() * size.width());
-      const int h = qRound(bounds.height() * size.height());
-      filters << QString("[%1:v]scale=%2:%3,format=rgba[webcam]")
-                     .arg(1 + overlays.size())
-                     .arg(w)
-                     .arg(h);
-      filters << QString("%1[webcam]overlay=%2:%3:eof_action=pass:repeatlast=0["
-                         "composed]")
+    if (framed && frameOverlayInput >= 0) {
+      const int cardW =
+          std::max(2, std::min(canvasSize.width(), qRound(layout.cardRect.width())));
+      const int cardH =
+          std::max(2, std::min(canvasSize.height(), qRound(layout.cardRect.height())));
+      const int cardX =
+          std::clamp(qRound(layout.cardRect.x()), 0, canvasSize.width() - cardW);
+      const int cardY =
+          std::clamp(qRound(layout.cardRect.y()), 0, canvasSize.height() - cardH);
+      filters << QString("%1scale=%2:%3:flags=lanczos,"
+                         "pad=%4:%5:%6:%7:color=black[padded]")
                      .arg(base)
-                     .arg(qRound(bounds.x() * size.width()))
-                     .arg(qRound(bounds.y() * size.height()));
-      base = "[composed]";
+                     .arg(cardW)
+                     .arg(cardH)
+                     .arg(canvasSize.width())
+                     .arg(canvasSize.height())
+                     .arg(cardX)
+                     .arg(cardY);
+      filters << QString("[padded][%1:v]overlay=0:0:eof_action=repeat:"
+                         "repeatlast=1[framed]")
+                     .arg(frameOverlayInput);
+      base = "[framed]";
+    } else if (resized) {
+      filters << QString("%1scale=%2:%3:flags=lanczos[scaled]")
+                     .arg(base)
+                     .arg(canvasSize.width())
+                     .arg(canvasSize.height());
+      base = "[scaled]";
+    }
+    if (cameraVisible && cameraInput >= 0) {
+      QStringList camChain;
+      if (cameraShape == "circle" || cameraShape == "squircle")
+        camChain << "crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2'";
+      if (cameraMirror)
+        camChain << "hflip";
+      camChain << QString("scale=%1:%2:flags=lanczos").arg(camW).arg(camH)
+               << "format=rgba";
+      filters << QString("[%1:v]%2[webcam_raw]")
+                     .arg(cameraInput)
+                     .arg(camChain.join(','));
+      QString camLabel = "[webcam_raw]";
+      if (cameraMaskInput >= 0) {
+        filters << QString("[%1:v]format=rgba[cam_mask]").arg(cameraMaskInput)
+                << QString("[webcam_raw][cam_mask]alphamerge[webcam_shaped]");
+        camLabel = "[webcam_shaped]";
+      }
+      filters << QString("%1%2overlay=%3:%4:eof_action=pass:repeatlast=0[with_cam]")
+                     .arg(base, camLabel)
+                     .arg(camX)
+                     .arg(camY);
+      base = "[with_cam]";
+      if (cameraBorderInput >= 0) {
+        filters << QString("%1[%2:v]overlay=%3:%4:eof_action=repeat:"
+                           "repeatlast=1:enable='lt(t,%5)'[composed]")
+                       .arg(base)
+                       .arg(cameraBorderInput)
+                       .arg(camX)
+                       .arg(camY)
+                       .arg(seconds(m_cameraDuration));
+        base = "[composed]";
+      }
     }
     QString videoInputs;
     if (kept.size() > 1) {
@@ -895,8 +1338,7 @@ void Video::exportEditedAs(double start, double end, bool mute,
                      "-i", m_source.toLocalFile()};
     if (marked)
       args << overlayInputs;
-    if (cameraVisible)
-      args << "-i" << m_cameraSource.toLocalFile();
+    args << extraInputs;
     args << "-filter_complex" << filters.join(';') << "-map"
          << (gif ? "[gif]" : "[v]");
     if (mute)
@@ -905,13 +1347,10 @@ void Video::exportEditedAs(double start, double end, bool mute,
       for (int track = 0; track < m_audioTracks; ++track)
         args << "-map" << QString("[a%1]").arg(track);
       if (m_audioTracks)
-        args << "-c:a" << "aac" << "-b:a" << "192k";
+        args << "-c:a" << "aac" << "-b:a"
+             << (sizeTargeted ? "96k" : "192k");
     }
-    if (gif)
-      args << "-c:v" << "gif" << "-loop" << "0";
-    else
-      args << "-c:v" << "libx264" << "-preset" << "veryfast" << "-crf" << "16"
-           << "-pix_fmt" << "yuv420p" << "-movflags" << "+faststart";
+    appendVideoEncodeArgs(args, m_audioTracks > 0);
     args << "-map_metadata" << "-1" << "-progress" << "pipe:1" << m_temporary;
     m_encoder.start("ffmpeg", args);
     return;
@@ -943,13 +1382,12 @@ void Video::exportEditedAs(double start, double end, bool mute,
   if (mute)
     args << "-an";
   else
-    args << "-map" << "0:a?" << "-c:a" << "aac" << "-b:a" << "192k";
+    args << "-map" << "0:a?" << "-c:a" << "aac" << "-b:a"
+         << (sizeTargeted ? "96k" : "192k");
   if (markFilters.isEmpty())
     args << "-vf" << "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-  args << "-c:v" << "libx264"
-       << "-preset" << "veryfast" << "-crf" << "16" << "-pix_fmt" << "yuv420p"
-       << "-map_metadata" << "-1" << "-movflags"
-       << "+faststart" << "-progress" << "pipe:1" << m_temporary;
+  appendVideoEncodeArgs(args, m_audioTracks > 0);
+  args << "-map_metadata" << "-1" << "-progress" << "pipe:1" << m_temporary;
   m_encoder.start("ffmpeg", args);
 }
 void Video::cancel() {

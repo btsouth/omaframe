@@ -1,5 +1,6 @@
 #include "marks.hpp"
 #include "video.hpp"
+#include "studio.hpp"
 #include <QDir>
 #include <QDateTime>
 #include <QFile>
@@ -778,6 +779,120 @@ private slots:
     const QImage laterOriginal = frameAt(pattern, 3, {320, 240});
     const QImage later = frameAt(video.savedPath(), 2.5, {320, 240});
     QVERIFY(detail(later, area) > detail(laterOriginal, area) * 0.8);
+  }
+  void framedVideoExportsWithFinishAspectAndDraftRoundTrip() {
+    ImageStore store;
+    Video video;
+    video.setImageStore(&store);
+    video.setOutputDirectory(QUrl::fromLocalFile(temp.filePath("framed")));
+    video.open(QUrl::fromLocalFile(plain));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+    QVERIFY(!video.frameEnabled());
+    QVERIFY(!video.edited());
+
+    video.setFrameStyle(2); // Deep
+    video.setFrameAspect(2); // 16:9
+    video.setFramePadding(0.08);
+    QVERIFY(video.frameEnabled());
+    QVERIFY(video.frameActive());
+    QVERIFY(video.edited());
+    const QSize canvas = video.framedCanvasSize();
+    QVERIFY(canvas.width() > 320 && canvas.height() > 240);
+    QCOMPARE(canvas.width() % 2, 0);
+    QCOMPARE(canvas.height() % 2, 0);
+
+    // Draft round-trip preserves framing state.
+    video.setEditState({{"clipStart", 0.0},
+                        {"clipEnd", video.duration()},
+                        {"muted", false},
+                        {"cuts", QVariantList{}},
+                        {"signature", "framed-sig"}});
+    QVERIFY(video.saveDraftNow());
+    QVERIFY(!video.drafts().isEmpty());
+    const QString draftId = video.drafts().first().toMap().value("id").toString();
+
+    video.exportClip(0, 1.5, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 20000);
+    QVERIFY2(!video.savedPath().isEmpty(), qPrintable(video.status()));
+    const QImage frame = frameAt(video.savedPath(), 0.5, canvas);
+    QVERIFY(!frame.isNull());
+    // Outer corner is the dark Deep finish backdrop, center is the white video.
+    const QColor corner = frame.pixelColor(6, 6);
+    QVERIFY2(corner.red() < 80 && corner.green() < 120, qPrintable(corner.name()));
+    QVERIFY(white(frame, canvas.width() / 2, canvas.height() / 2));
+
+    Video reopened;
+    reopened.setImageStore(&store);
+    reopened.resumeDraft(draftId);
+    QTRY_VERIFY_WITH_TIMEOUT(!reopened.busy(), 12000);
+    QVERIFY(reopened.frameEnabled());
+    QCOMPARE(reopened.frameStyle(), 2);
+    QCOMPARE(reopened.frameAspect(), 2);
+  }
+  void circularMirroredWebcamAndSizeTargetExport() {
+    // Pair plain video with a colored synthetic webcam track.
+    const QString clip = temp.filePath("cam-host.mp4");
+    QVERIFY(QFile::copy(plain, clip));
+    const QString cam = temp.filePath("cam-host.cam.mp4");
+    QProcess makeCam;
+    makeCam.start("ffmpeg", {"-hide_banner", "-loglevel", "error", "-y", "-f",
+                             "lavfi", "-i", "color=c=green:s=320x180:r=24:d=2",
+                             "-c:v", "libx264", "-pix_fmt", "yuv420p", cam});
+    QVERIFY(makeCam.waitForFinished(10000));
+    QCOMPARE(makeCam.exitCode(), 0);
+    QFile sidecar(clip + ".camera.json");
+    QVERIFY(sidecar.open(QIODevice::WriteOnly));
+    sidecar.write(QJsonDocument(QJsonObject{{"version", 1},
+                                            {"file", "cam-host.cam.mp4"},
+                                            {"duration", 2.0}})
+                      .toJson());
+    sidecar.close();
+
+    Video video;
+    video.setOutputDirectory(QUrl::fromLocalFile(temp.filePath("cam-out")));
+    video.open(QUrl::fromLocalFile(clip));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+    video.setCameraLayout({{"visible", true},
+                           {"width", 0.30},
+                           {"x", 0.65},
+                           {"y", 0.55},
+                           {"shape", "circle"},
+                           {"mirror", true}});
+    const QRectF bounds = video.cameraBounds();
+    const QSize canvas = video.framedCanvasSize();
+    // Square bounding box for circular webcam.
+    QCOMPARE(qRound(bounds.width() * canvas.width()),
+             qRound(bounds.height() * canvas.height()));
+
+    video.setTargetSizeMb(10);
+    video.exportClip(0, 1.5, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 20000);
+    QVERIFY2(!video.savedPath().isEmpty(), qPrintable(video.status()));
+    QVERIFY(QFileInfo(video.savedPath()).size() <= 10 * 1024 * 1024);
+    const QImage frame = frameAt(video.savedPath(), 0.5, canvas);
+    QVERIFY(!frame.isNull());
+    // Center of circle is green camera; corner of camera's bounding box stays white video.
+    const int cx = qRound((bounds.x() + bounds.width() / 2) * canvas.width());
+    const int cy = qRound((bounds.y() + bounds.height() / 2) * canvas.height());
+    const QColor center = frame.pixelColor(cx, cy);
+    QVERIFY2(center.green() > center.red() + 40, qPrintable(center.name()));
+    const int cornerX = qRound(bounds.x() * canvas.width()) + 2;
+    const int cornerY = qRound(bounds.y() * canvas.height()) + 2;
+    QVERIFY(white(frame, cornerX, cornerY));
+  }
+  void grabFrameReturnsCurrentVideoFrameWithMarks() {
+    Video video;
+    video.open(QUrl::fromLocalFile(plain));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+    video.marks()->edit("redact", 0.0, 0.0, 0.5, 0.5);
+    video.marks()->setSelectedTimes(0, 2);
+    QSignalSpy grabbed(&video, &Video::frameGrabbed);
+    video.grabFrame(0.5);
+    QTRY_COMPARE_WITH_TIMEOUT(grabbed.count(), 1, 10000);
+    const QImage img = grabbed.first().first().value<QImage>();
+    QCOMPARE(img.size(), QSize(320, 240));
+    QVERIFY(redacted(img, 40, 40));
+    QVERIFY(white(img, 240, 180));
   }
 };
 

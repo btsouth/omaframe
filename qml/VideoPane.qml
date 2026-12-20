@@ -41,7 +41,8 @@ Item {
     readonly property bool editable: loaded && !video.busy && !loadingEditState
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     readonly property string cutsJson: JSON.stringify(cuts.map(c => [c.start.toFixed(3), c.end.toFixed(3)]))
-    readonly property string marksJson: JSON.stringify(video.marks.annotations) + "," + JSON.stringify(video.marks.cropBounds) + "," + JSON.stringify(video.cameraLayout)
+    readonly property string frameJson: JSON.stringify([video.frameEnabled, video.frameStyle, video.frameAspect, video.framePadding.toFixed(3), video.maxOutputHeight, video.targetSizeMb])
+    readonly property string marksJson: JSON.stringify(video.marks.annotations) + "," + JSON.stringify(video.marks.cropBounds) + "," + JSON.stringify(video.cameraLayout) + "," + frameJson
     readonly property string signature: "[" + JSON.stringify(clipStart.toFixed(3)) + "," + JSON.stringify(clipEnd.toFixed(3)) + "," + (muted ? "true" : "false") + "," + cutsJson + "," + marksJson + "]"
     // The mark tool: select, blur, redact, arrow, box, text or step.
     property string tool: "select"
@@ -490,9 +491,21 @@ Item {
         }
     }
 
-    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened
+    readonly property bool popupOpen: cameraMenu.opened || videoStyle.opened || frameMenu.opened
     readonly property bool keys: visible && editable && shortcutsAllowed && !typing && !popupOpen && !markCanvas.dragging && !markLane.dragging
     Shortcut { sequence: "Space"; enabled: pane.keys; onActivated: pane.togglePlay() }
+    Shortcut { sequence: "F"; enabled: pane.keys; onActivated: video.frameEnabled = !video.frameEnabled }
+    Repeater {
+        model: 9
+        Item {
+            required property int index
+            Shortcut {
+                sequence: String(index + 1)
+                enabled: pane.keys
+                onActivated: video.frameStyle = index
+            }
+        }
+    }
     Shortcut { sequence: "I"; enabled: pane.keys; onActivated: pane.setIn() }
     Shortcut { sequence: "O"; enabled: pane.keys; onActivated: pane.setOut() }
     Shortcut { sequence: "Escape"; enabled: (pane.keys || markCanvas.dragging || markLane.dragging) && (pane.barMode !== "none" || markCanvas.dragging || markLane.dragging); onActivated: pane.stepBack() }
@@ -673,6 +686,112 @@ Item {
                 wrapMode: Text.Wrap
             }
             StudioButton {
+                id: frameMenuButton
+                objectName: "videoFrameButton"
+                visible: pane.loaded
+                text: video.frameActive ? ("Frame · " + video.frameStyles[video.frameStyle]) : "Frame"
+                quiet: !video.frameActive
+                selected: video.frameActive
+                glyph: "spark"
+                enabled: pane.editable
+                hint: "Frame this video with Omaframe finishes, aspect ratio, or size target · F / 1–9"
+                onClicked: frameMenu.opened ? frameMenu.close() : frameMenu.open()
+                Popup {
+                    id: frameMenu
+                    y: parent.height + 6
+                    x: Math.min(0, pane.width - frameMenuButton.x - width - 22)
+                    width: 320; padding: 16; modal: true; focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle { color: theme.alpha(theme.background, 1); radius: theme.radius; border.width: 2; border.color: theme.frame }
+                    contentItem: ColumnLayout {
+                        spacing: 10
+                        Text { text: "Frame & export"; color: theme.text; font.pixelSize: 14; font.weight: Font.Medium }
+                        RecordToggle {
+                            objectName: "videoFrameToggle"
+                            Layout.fillWidth: true
+                            text: "Frame video (F)"
+                            checked: video.frameEnabled
+                            onToggled: video.frameEnabled = checked
+                        }
+                        Caption { text: "FINISH (1–9)" }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 3
+                            columnSpacing: 6
+                            rowSpacing: 6
+                            Repeater {
+                                model: video.frameStyles
+                                StudioButton {
+                                    required property int index
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: 28
+                                    text: modelData
+                                    quiet: !(video.frameActive ? video.frameStyle === index : index === 8)
+                                    selected: video.frameActive ? video.frameStyle === index : index === 8
+                                    onClicked: video.frameStyle = index
+                                }
+                            }
+                        }
+                        Caption { text: "ASPECT RATIO" }
+                        Choice {
+                            Layout.fillWidth: true
+                            enabled: video.frameActive
+                            model: ["Auto", "1:1 square", "16:9 widescreen", "4:3 classic", "9:16 vertical"]
+                            currentIndex: video.frameAspect
+                            onActivated: video.frameAspect = currentIndex
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Caption { text: "PADDING"; Layout.fillWidth: true }
+                            Text { text: Math.round(video.framePadding * 100) + "%"; color: theme.muted; font.pixelSize: 11 }
+                        }
+                        ThemedSlider {
+                            Layout.fillWidth: true
+                            enabled: video.frameActive
+                            from: 0.02; to: 0.18; stepSize: 0.01
+                            value: video.framePadding
+                            onMoved: video.framePadding = value
+                        }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: theme.separator }
+                        Caption { text: "OUTPUT SIZE & SHARING" }
+                        Choice {
+                            Layout.fillWidth: true
+                            model: ["Original resolution", "Cap at 1080p"]
+                            currentIndex: video.maxOutputHeight === 1080 ? 1 : 0
+                            onActivated: video.maxOutputHeight = currentIndex === 1 ? 1080 : 0
+                        }
+                        Choice {
+                            Layout.fillWidth: true
+                            model: ["Best quality (CRF 16)", "Fit under 10 MB (Discord / GitHub)", "Fit under 25 MB (Email / X)"]
+                            currentIndex: video.targetSizeMb === 10 ? 1 : video.targetSizeMb === 25 ? 2 : 0
+                            onActivated: video.targetSizeMb = [0, 10, 25][currentIndex]
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            StudioButton {
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                text: "Screenshot frame"
+                                glyph: "image"
+                                quiet: true
+                                hint: "Open the current paused frame in the screenshot editor"
+                                onClicked: { frameMenu.close(); pane.pause(); video.grabFrame(pane.head); }
+                            }
+                            StudioButton {
+                                visible: video.hasOmacut
+                                implicitHeight: 30
+                                text: "Omacut"
+                                quiet: true
+                                hint: "Open this video in Omacut"
+                                onClicked: { frameMenu.close(); video.openInOmacut(); }
+                            }
+                        }
+                    }
+                }
+            }
+            StudioButton {
                 id: cameraMenuButton
                 visible: video.cameraSource.toString().length > 0
                 text: "Camera"; quiet: true; glyph: "record"; enabled: pane.editable
@@ -690,6 +809,18 @@ Item {
                         RecordToggle {
                             Layout.fillWidth: true; text: "Show camera"; checked: video.cameraLayout.visible
                             onToggled: pane.changeCamera({ visible: checked })
+                        }
+                        Caption { text: "SHAPE" }
+                        Choice {
+                            Layout.fillWidth: true; model: ["Rectangle", "Rounded", "Squircle", "Circle"]
+                            currentIndex: Math.max(0, ["rect", "rounded", "squircle", "circle"].indexOf(video.cameraLayout.shape || "rect"))
+                            enabled: video.cameraLayout.visible
+                            onActivated: pane.changeCamera({ shape: ["rect", "rounded", "squircle", "circle"][currentIndex] })
+                        }
+                        RecordToggle {
+                            Layout.fillWidth: true; text: "Mirror camera"; checked: !!video.cameraLayout.mirror
+                            enabled: video.cameraLayout.visible
+                            onToggled: pane.changeCamera({ mirror: checked })
                         }
                         Caption { text: "SIZE" }
                         Choice {
@@ -729,21 +860,43 @@ Item {
             color: theme.well
             clip: true
             readonly property rect crop: pane.tool === "crop" ? Qt.rect(0, 0, 1, 1) : video.cropBounds
-            readonly property real aspect: video.frameSize.width * crop.width / Math.max(1, video.frameSize.height * crop.height)
+            readonly property bool showFrame: video.frameActive && pane.tool !== "crop"
+            readonly property real aspect: showFrame
+                ? video.framedCanvasSize.width / Math.max(1, video.framedCanvasSize.height)
+                : video.frameSize.width * crop.width / Math.max(1, video.frameSize.height * crop.height)
             Item {
-                id: viewport
+                id: canvasBox
                 z: 1
                 width: Math.min(stage.width, stage.height * stage.aspect)
                 height: width / Math.max(0.01, stage.aspect)
                 anchors.centerIn: parent
                 clip: true
-                VideoOutput {
-                    id: output
-                    x: -stage.crop.x * width
-                    y: -stage.crop.y * height
-                    width: viewport.width / stage.crop.width
-                    height: viewport.height / stage.crop.height
-                    fillMode: VideoOutput.Stretch
+                Item {
+                    id: viewport
+                    z: 1
+                    x: stage.showFrame ? video.framedCardRect.x * canvasBox.width : 0
+                    y: stage.showFrame ? video.framedCardRect.y * canvasBox.height : 0
+                    width: stage.showFrame ? video.framedCardRect.width * canvasBox.width : canvasBox.width
+                    height: stage.showFrame ? video.framedCardRect.height * canvasBox.height : canvasBox.height
+                    clip: true
+                    VideoOutput {
+                        id: output
+                        x: -stage.crop.x * width
+                        y: -stage.crop.y * height
+                        width: viewport.width / stage.crop.width
+                        height: viewport.height / stage.crop.height
+                        fillMode: VideoOutput.Stretch
+                    }
+                }
+                Image {
+                    id: frameOverlayImage
+                    z: 3
+                    anchors.fill: parent
+                    visible: stage.showFrame && pane.loaded
+                    source: visible ? ("image://videomarks/frame-overlay?" + video.frameRevision) : ""
+                    fillMode: Image.Stretch
+                    cache: false
+                    smooth: true
                 }
             }
             MouseArea {
@@ -840,13 +993,17 @@ Item {
             }
             Item {
                 id: cameraOverlay
-                parent: viewport
+                parent: canvasBox
                 z: 4
-                x: video.cameraBounds.x * viewport.width
-                y: video.cameraBounds.y * viewport.height
-                width: video.cameraBounds.width * viewport.width
-                height: video.cameraBounds.height * viewport.height
+                x: video.cameraBounds.x * canvasBox.width
+                y: video.cameraBounds.y * canvasBox.height
+                width: video.cameraBounds.width * canvasBox.width
+                height: video.cameraBounds.height * canvasBox.height
                 visible: video.cameraSource.toString().length > 0 && video.cameraLayout.visible && pane.head < video.cameraDuration && pane.tool !== "crop"
+                readonly property string shape: video.cameraLayout.shape || "rect"
+                readonly property real cornerRadius: shape === "circle" ? Math.min(width, height) / 2
+                    : shape === "squircle" ? Math.min(width, height) * 0.28
+                    : shape === "rounded" ? Math.min(width, height) * 0.14 : 0
                 clip: true
                 MediaPlayer {
                     id: cameraPlayer
@@ -854,7 +1011,19 @@ Item {
                     videoOutput: cameraOutput
                     onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia) position = player.position
                 }
-                VideoOutput { id: cameraOutput; anchors.fill: parent; fillMode: VideoOutput.Stretch }
+                Item {
+                    anchors.fill: parent
+                    transform: Scale {
+                        origin.x: cameraOverlay.width / 2
+                        xScale: video.cameraLayout.mirror ? -1 : 1
+                    }
+                    VideoOutput {
+                        id: cameraOutput
+                        anchors.fill: parent
+                        fillMode: (cameraOverlay.shape === "circle" || cameraOverlay.shape === "squircle")
+                            ? VideoOutput.PreserveAspectCrop : VideoOutput.Stretch
+                    }
+                }
                 Connections {
                     target: player
                     function onPositionChanged() {
@@ -866,7 +1035,13 @@ Item {
                         if (pane.playing) cameraPlayer.play(); else cameraPlayer.pause();
                     }
                 }
-                Rectangle { anchors.fill: parent; color: "transparent"; border.width: cameraDrag.containsMouse ? 2 : 0; border.color: theme.accent }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: cameraOverlay.cornerRadius
+                    color: "transparent"
+                    border.width: cameraDrag.containsMouse ? 2 : (cameraOverlay.shape !== "rect" ? 2 : 0)
+                    border.color: cameraDrag.containsMouse ? theme.accent : Qt.rgba(1, 1, 1, 0.55)
+                }
                 MouseArea {
                     id: cameraDrag
                     anchors.fill: parent
@@ -880,21 +1055,21 @@ Item {
                     property bool moved: false
                     onPressed: mouse => {
                         moved = false;
-                        const point = mapToItem(viewport, mouse.x, mouse.y);
+                        const point = mapToItem(canvasBox, mouse.x, mouse.y);
                         startX = point.x; startY = point.y;
                         layoutX = video.cameraBounds.x; layoutY = video.cameraBounds.y;
                     }
                     onPositionChanged: mouse => {
                         if (!pressed) return;
-                        const point = mapToItem(viewport, mouse.x, mouse.y);
+                        const point = mapToItem(canvasBox, mouse.x, mouse.y);
                         if (!moved) {
                             if (Math.hypot(point.x - startX, point.y - startY) < 3) return;
                             pane.pushUndo();
                             moved = true;
                         }
                         video.setCameraLayout(Object.assign({}, video.cameraLayout, {
-                            x: layoutX + (point.x - startX) / viewport.width,
-                            y: layoutY + (point.y - startY) / viewport.height
+                            x: layoutX + (point.x - startX) / canvasBox.width,
+                            y: layoutY + (point.y - startY) / canvasBox.height
                         }));
                     }
                 }

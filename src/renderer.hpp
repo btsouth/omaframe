@@ -99,6 +99,9 @@ struct Assets {
   QImage contentMask;
   /** Hairline card border on transparent, sized to `layout.canvasSize`. */
   QImage foreground;
+  /** Single-pass overlay: backdrop + shadow with the rounded card region
+   *  punched transparent and the hairline border painted on top. */
+  QImage overlay;
 };
 /** Computes canvas and card geometry for an already edge-padded source size.
  *  When `evenDimensions` is true (for H.264/yuv420p video), `canvasSize` is
