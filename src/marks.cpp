@@ -635,16 +635,22 @@ int MarkDocument::hitIndex(double x, double y, bool edgesOnly) const {
       }
     } else if (edit.type == "line" || edit.type == "arrow") {
       if (edit.type == "arrow" && std::abs(edit.curve) > 0.005) {
-        const QPointF delta = b - a;
-        const QPointF ctrl =
-            (a + b) * 0.5 + QPointF(-delta.y(), delta.x()) * edit.curve;
+        const double w = m_base.width() > 0 ? double(m_base.width()) : 1.0;
+        const double h = m_base.height() > 0 ? double(m_base.height()) : 1.0;
+        const QPointF pa(edit.from.x() * w, edit.from.y() * h);
+        const QPointF pb(edit.to.x() * w, edit.to.y() * h);
+        const QPointF delta = pb - pa;
+        const QPointF pctrl =
+            (pa + pb) * 0.5 + QPointF(-delta.y(), delta.x()) * edit.curve;
         constexpr int steps = 12;
         QPointF prev = a;
         for (int s = 1; s <= steps && !hit; ++s) {
           const double u = double(s) / steps;
           const double inv = 1.0 - u;
-          const QPointF cur =
-              inv * inv * a + 2.0 * inv * u * ctrl + u * u * b;
+          const QPointF pcur =
+              inv * inv * pa + 2.0 * inv * u * pctrl + u * u * pb;
+          const QPointF cur((pcur.x() / w - crop.x()) / crop.width(),
+                            (pcur.y() / h - crop.y()) / crop.height());
           const QPointF seg = cur - prev;
           const double len2 = QPointF::dotProduct(seg, seg);
           const double t =

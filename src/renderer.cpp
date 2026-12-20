@@ -322,7 +322,7 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
     QPainterPath holes;
     double dimAlpha = 0.58;
     for (const Edit *spot : spotlights) {
-      dimAlpha = std::clamp(spot->opacity > 0 ? spot->opacity : 0.58, 0.15, 0.88);
+      dimAlpha = std::clamp(spot->opacity >= 0 ? spot->opacity : 0.58, 0.0, 1.0);
       const QRectF area =
           QRectF(QPointF(spot->from.x() * img.width(), spot->from.y() * img.height()),
                  QPointF(spot->to.x() * img.width(), spot->to.y() * img.height()))
@@ -483,25 +483,27 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
         if (filled)
           shaftStart = (startLeft + startRight) * 0.5;
       }
-      QPainterPath path;
-      path.moveTo(shaftStart);
+      QPainterPath shaftPath;
+      shaftPath.moveTo(shaftStart);
       if (curved)
-        path.quadTo(ctrl, shaftEnd);
+        shaftPath.quadTo(ctrl, shaftEnd);
       else
-        path.lineTo(shaftEnd);
-      path.moveTo(endLeft);
-      path.lineTo(b);
-      path.lineTo(endRight);
+        shaftPath.lineTo(shaftEnd);
+      stroke(shaftPath, false);
+      QPainterPath headPath;
+      headPath.moveTo(endLeft);
+      headPath.lineTo(b);
+      headPath.lineTo(endRight);
       if (filled)
-        path.closeSubpath();
+        headPath.closeSubpath();
       if (edit.doubleHead) {
-        path.moveTo(startLeft);
-        path.lineTo(a);
-        path.lineTo(startRight);
+        headPath.moveTo(startLeft);
+        headPath.lineTo(a);
+        headPath.lineTo(startRight);
         if (filled)
-          path.closeSubpath();
+          headPath.closeSubpath();
       }
-      stroke(path, filled);
+      stroke(headPath, filled);
     } else if (edit.type == "step") {
       const int step = steps.indexOf(&edit) + 1;
       p.setPen(QPen(Qt::white, unit * 0.7));

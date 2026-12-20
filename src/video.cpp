@@ -863,7 +863,7 @@ QString buildZoompanFilter(const QVector<ZoomSpec> &specs, QSize outSize,
       QString("clip((%1)*iw-iw/zoom/2,0,iw-iw/zoom)").arg(cxExpr);
   const QString yExpr =
       QString("clip((%1)*ih-ih/zoom/2,0,ih-ih/zoom)").arg(cyExpr);
-  return QString("zoompan=z='%1':x='%2':y='%3':d=1:fps=%4:s=%5x%6")
+  return QString("fps=%4,zoompan=z='%1':x='%2':y='%3':d=1:fps=%4:s=%5x%6")
       .arg(zExpr, xExpr, yExpr, QString::number(fps, 'f', 3))
       .arg(outSize.width())
       .arg(outSize.height());

@@ -881,11 +881,15 @@ Item {
                     width: stage.showFrame ? video.framedCardRect.width * canvasBox.width : canvasBox.width
                     height: stage.showFrame ? video.framedCardRect.height * canvasBox.height : canvasBox.height
                     readonly property bool editingZoom: pane.tool === "crop" || pane.tool === "zoom" || (pane.markSelected && pane.selectedMark.type === "zoom")
-                    readonly property rect zoomRect: editingZoom ? Qt.rect(0, 0, 1, 1) : video.zoomViewportAt(pane.head)
+                    readonly property rect zoomRect: {
+                        void(video.marks.annotations);
+                        void(video.cropBounds);
+                        return editingZoom ? Qt.rect(0, 0, 1, 1) : video.zoomViewportAt(pane.head);
+                    }
                     readonly property real effCropX: stage.crop.x + zoomRect.x * stage.crop.width
                     readonly property real effCropY: stage.crop.y + zoomRect.y * stage.crop.height
-                    readonly property real effCropW: Math.max(0.01, zoomRect.width * stage.crop.width)
-                    readonly property real effCropH: Math.max(0.01, zoomRect.height * stage.crop.height)
+                    readonly property real effCropW: Math.max(0.0001, zoomRect.width * stage.crop.width)
+                    readonly property real effCropH: Math.max(0.0001, zoomRect.height * stage.crop.height)
                     clip: true
                     VideoOutput {
                         id: output
@@ -993,7 +997,10 @@ Item {
                     id: markCanvas
                     objectName: "videoMarkCanvas"
                     parent: viewport
-                    anchors.fill: parent
+                    x: -viewport.zoomRect.x * width
+                    y: -viewport.zoomRect.y * height
+                    width: viewport.width / Math.max(0.0001, viewport.zoomRect.width)
+                    height: viewport.height / Math.max(0.0001, viewport.zoomRect.height)
                     visible: pane.editable && !pane.playing
                     doc: video.marks
                     tool: pane.tool
