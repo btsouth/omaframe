@@ -82,6 +82,10 @@ int main(int argc, char **argv) {
       {"resume-recording", "Resume the current Omaframe recording."});
   parser.addOption({"toggle-recording-pause",
                     "Pause or resume the current Omaframe recording."});
+  parser.addOption({"toggle-recording-mic",
+                    "Mute or unmute the microphone during an active recording."});
+  parser.addOption({"toggle-recording-sound",
+                    "Mute or unmute computer sound during an active recording."});
   parser.addOption({"history", "Open saved captures and editable drafts."});
   parser.addOption({"clipboard", "Open an image currently on the clipboard."});
   parser.addOption({"studio", "Open the Omaframe window."});
@@ -122,7 +126,9 @@ int main(int argc, char **argv) {
         parser.isSet("repeat") || parser.isSet("scroll") ||
         parser.isSet("record") || parser.isSet("stop-recording") ||
         parser.isSet("pause-recording") || parser.isSet("resume-recording") ||
-        parser.isSet("toggle-recording-pause")) {
+        parser.isSet("toggle-recording-pause") ||
+        parser.isSet("toggle-recording-mic") ||
+        parser.isSet("toggle-recording-sound")) {
       fprintf(stderr, "The delayed shortcut is for screenshot capture only.\n");
       return 1;
     }
@@ -137,7 +143,9 @@ int main(int argc, char **argv) {
         parser.isSet("record") || parser.isSet("delay") ||
         parser.isSet("delayed-capture") || parser.isSet("stop-recording") ||
         parser.isSet("pause-recording") || parser.isSet("resume-recording") ||
-        parser.isSet("toggle-recording-pause")) {
+        parser.isSet("toggle-recording-pause") ||
+        parser.isSet("toggle-recording-mic") ||
+        parser.isSet("toggle-recording-sound")) {
       fprintf(stderr, "The --clipboard option cannot be combined with other capture or mode options.\n");
       return 1;
     }
@@ -154,6 +162,8 @@ int main(int argc, char **argv) {
       : parser.isSet("pause-recording")        ? "pause-recording"
       : parser.isSet("resume-recording")       ? "resume-recording"
       : parser.isSet("toggle-recording-pause") ? "toggle-recording-pause"
+      : parser.isSet("toggle-recording-mic")   ? "toggle-recording-mic"
+      : parser.isSet("toggle-recording-sound") ? "toggle-recording-sound"
       : parser.isSet("record")                 ? "record"
       : !file.isEmpty()                        ? "open"
       : parser.isSet("clipboard")              ? "clipboard"
@@ -165,7 +175,8 @@ int main(int argc, char **argv) {
                                                : "capture";
   const bool recordingControl =
       command == "stop-recording" || command == "pause-recording" ||
-      command == "resume-recording" || command == "toggle-recording-pause";
+      command == "resume-recording" || command == "toggle-recording-pause" ||
+      command == "toggle-recording-mic" || command == "toggle-recording-sound";
   const QString socketName =
       QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
       "/omaframe-" +
@@ -1307,6 +1318,14 @@ int main(int argc, char **argv) {
                   client->disconnectFromServer();
                   if (handled)
                     recorder.stop();
+                },
+                [&](const QString &control) {
+                  const bool handled =
+                      control == "toggle-recording-mic"
+                          ? recorder.toggleLiveMicMuted()
+                          : recorder.toggleLiveSoundMuted();
+                  client->write(handled ? "ok\n" : "unhandled\n");
+                  client->disconnectFromServer();
                 }))
           return;
         const bool editorOpen =

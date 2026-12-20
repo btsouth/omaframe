@@ -145,8 +145,23 @@ Window {
             id: meterRows
             objectName: "meterRows"
             x: 8; y: 3; width: parent.width - 16; spacing: 0
-            AudioMeter { width: parent.width; channel: audioLevels.microphone }
-            AudioMeter { width: parent.width; label: "Computer sound"; channel: audioLevels.sound }
+            AudioMeter {
+                objectName: "liveMicMeter"
+                width: parent.width
+                channel: audioLevels.microphone
+                toggleable: Boolean(recorder.liveMicAvailable)
+                muted: Boolean(recorder.liveMicMuted)
+                onToggled: recorder.toggleLiveMicMuted()
+            }
+            AudioMeter {
+                objectName: "liveSoundMeter"
+                width: parent.width
+                label: "Computer sound"
+                channel: audioLevels.sound
+                toggleable: Boolean(recorder.liveSoundAvailable)
+                muted: Boolean(recorder.liveSoundMuted)
+                onToggled: recorder.toggleLiveSoundMuted()
+            }
         }
     }
     BarHint {

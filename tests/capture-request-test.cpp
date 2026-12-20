@@ -127,8 +127,23 @@ private slots:
       QVERIFY(!shouldDetachScreenshot(cmd, true, false, false, true));
     }
     for (const auto *cmd :
-         {"record", "studio", "history", "clipboard", "open", "stop-recording"})
+         {"record", "studio", "history", "clipboard", "open", "stop-recording",
+          "toggle-recording-mic", "toggle-recording-sound"})
       QVERIFY(!shouldDetachScreenshot(cmd, true, false, false, false));
+  }
+  void liveMuteControlsDecodeAndDispatch() {
+    QString cmd;
+    int seconds;
+    ChooserOverride override;
+    for (const auto *c : {"toggle-recording-mic", "toggle-recording-sound"}) {
+      QVERIFY(CaptureRequest::decode({{"command", c}}, cmd, seconds, override));
+      QCOMPARE(cmd, QString(c));
+      QString muted;
+      QVERIFY(CaptureRequest::dispatchControl(
+          cmd, true, [](const QString &) {}, [] {},
+          [&](const QString &m) { muted = m; }));
+      QCOMPARE(muted, QString(c));
+    }
   }
 };
 

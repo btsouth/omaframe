@@ -337,7 +337,9 @@ Omaframe follows your Omarchy theme and updates when you switch themes.
 Pause and Resume sit beside Stop. Pausing keeps the
 same recording open and leaves the paused interval out of the saved video
 and audio. The timer counts recorded time. You can still take screenshots
-while paused, and Stop saves the clip normally.
+while paused, and Stop saves the clip normally. While recording, click the
+**Mic** or **Sound** meter row under Stop to mute or unmute that source in the
+recording without muting your speakers, microphone, or other apps.
 
 If the recorder is still finishing 15 seconds after Stop, the button turns
 into **Force**. Force-stopping keeps whatever file was written, but it may be
@@ -360,8 +362,9 @@ chooser, and `omaframe --capture --chooser` always shows it, whatever
 `--screen`, `--repeat` and `--delay`, but not together or with other modes.
 
 For scripts or custom keys, use `omaframe --pause-recording`,
-`omaframe --resume-recording`, or `omaframe --toggle-recording-pause`. These commands
-control only the current Omaframe recording and fail if it is not ready.
+`omaframe --resume-recording`, `omaframe --toggle-recording-pause`,
+`omaframe --toggle-recording-mic`, or `omaframe --toggle-recording-sound`. These
+commands control only the current Omaframe recording and fail if it is not ready.
 Print and Alt+Print keep their existing behavior.
 
 In the video editor, clips open Raw by default so copying and trimming stay

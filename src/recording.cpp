@@ -410,6 +410,12 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
       }
       m_tick.start();
       m_startupCheck.stop();
+      resetLiveMute();
+      if (m_audioMute &&
+          (!m_audioSession.mic.isEmpty() || !m_audioSession.sound.isEmpty())) {
+        m_audioMute->open(m_process.processId(), m_audioSession.mic,
+                          m_audioSession.sound, m_muteGeneration);
+      }
       refreshBar();
       emit changed();
     } else if (m_clock.elapsed() > 12000) {
@@ -429,6 +435,7 @@ Recorder::Recorder(QObject *parent, int stopGraceMs) : QObject(parent) {
           });
   connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
           this, &Recorder::validateResult);
+  setMuteBackend(pulseRecordingMuteBackend());
 }
 Recorder::~Recorder() {
   // QProcess can emit finished during its destructor, after our later-declared
@@ -436,7 +443,74 @@ Recorder::~Recorder() {
   m_process.disconnect(this);
   m_pauseSocket.disconnect(this);
   m_webcam.disconnect(this);
+  if (m_audioMute) {
+    m_audioMute->disconnect(this);
+    m_audioMute->close();
+  }
   m_pointer.stop();
+}
+void Recorder::setMuteBackend(std::unique_ptr<RecordingMuteBackend> backend) {
+  if (m_audioMute) {
+    m_audioMute->disconnect(this);
+    m_audioMute->close();
+  }
+  m_audioMute = std::move(backend);
+  if (!m_audioMute)
+    return;
+  connect(m_audioMute.get(), &RecordingMuteBackend::failed, this,
+          [this](int channel, quint64 gen, bool attemptedMuted) {
+            if (gen != m_muteGeneration ||
+                (m_state != "recording" && m_state != "paused"))
+              return;
+            if (channel == 0)
+              m_liveMicMuted = !attemptedMuted;
+            else if (channel == 1)
+              m_liveSoundMuted = !attemptedMuted;
+            const QString target =
+                channel == 0 ? "microphone" : "computer sound";
+            m_status = QString("Could not %1 %2 in the recording.")
+                           .arg(attemptedMuted ? "mute" : "unmute", target);
+            emit changed();
+          });
+}
+void Recorder::resetLiveMute() {
+  ++m_muteGeneration;
+  m_liveMicMuted = false;
+  m_liveSoundMuted = false;
+  if (m_audioMute)
+    m_audioMute->close();
+}
+bool Recorder::setLiveMicMuted(bool muted) {
+  if (!liveMicAvailable())
+    return false;
+  if (m_liveMicMuted == muted)
+    return true;
+  m_liveMicMuted = muted;
+  if (m_status.startsWith("Could not "))
+    m_status = m_state == "paused" ? "Paused" : "Recording";
+  if (m_audioMute)
+    m_audioMute->setMuted(0, muted, m_muteGeneration);
+  emit changed();
+  return true;
+}
+bool Recorder::setLiveSoundMuted(bool muted) {
+  if (!liveSoundAvailable())
+    return false;
+  if (m_liveSoundMuted == muted)
+    return true;
+  m_liveSoundMuted = muted;
+  if (m_status.startsWith("Could not "))
+    m_status = m_state == "paused" ? "Paused" : "Recording";
+  if (m_audioMute)
+    m_audioMute->setMuted(1, muted, m_muteGeneration);
+  emit changed();
+  return true;
+}
+bool Recorder::toggleLiveMicMuted() {
+  return setLiveMicMuted(!m_liveMicMuted);
+}
+bool Recorder::toggleLiveSoundMuted() {
+  return setLiveSoundMuted(!m_liveSoundMuted);
 }
 void Recorder::refreshBar() const {
   // The bar's recording icon only rechecks when asked.
@@ -1194,6 +1268,7 @@ void Recorder::stop() {
     return;
   finishPause(false);
   freezeClock();
+  resetLiveMute();
   m_state = "stopping";
   m_status = "Finishing and checking your recording…";
   m_startupCheck.stop();
@@ -1385,6 +1460,7 @@ void Recorder::completeWhenCameraReady() {
 }
 void Recorder::fail(const QString &message) {
   m_sharedClock->pause();
+  resetLiveMute();
   m_pointer.stop();
   m_webcam.finishTrack();
 
@@ -1409,6 +1485,7 @@ void Recorder::cancel() {
     return;
   }
   m_webcam.suspend();
+  resetLiveMute();
   ++m_generation;
   m_pending = {};
   m_recordForAi = false;
@@ -1420,6 +1497,7 @@ void Recorder::reset() {
   if (active() || m_state == "idle")
     return;
   m_webcam.suspend();
+  resetLiveMute();
   ++m_generation;
   m_pending = {};
   m_capture = {};
