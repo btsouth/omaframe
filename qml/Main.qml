@@ -1437,8 +1437,8 @@ ApplicationWindow {
                         Item { Layout.preferredHeight: 6 }
                         SectionLabel { Layout.leftMargin: 18; text: "TOOLS" }
                         GridLayout {
-                            Layout.leftMargin: 14
-                            Layout.rightMargin: 14
+                            Layout.leftMargin: 10
+                            Layout.rightMargin: 10
                             Layout.fillWidth: true
                             columns: 2
                             rowSpacing: 4
@@ -1450,7 +1450,7 @@ ApplicationWindow {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     implicitHeight: 34
-                                    padding: root.narrow ? 9 : 11
+                                    padding: root.narrow ? 6 : 7
                                     text: modelData.label
                                     glyph: modelData.key
                                     selected: root.tool === modelData.key
@@ -1458,8 +1458,8 @@ ApplicationWindow {
                                     hint: modelData.label + " · " + modelData.shortcut
                                     onClicked: root.tool = root.tool === modelData.key ? "select" : modelData.key
                                     contentItem: RowLayout {
-                                        spacing: 8
-                                        Glyph { name: toolButton.glyph; ink: toolButton.ink; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
+                                        spacing: 5
+                                        Glyph { name: toolButton.glyph; ink: toolButton.ink; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
                                         Text { text: toolButton.text; color: toolButton.ink; font.family: theme.fontFamily; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
                                         Text { visible: !root.narrow; text: toolButton.modelData.shortcut; color: theme.faint; font.family: theme.fontFamily; font.pixelSize: 10 }
                                     }

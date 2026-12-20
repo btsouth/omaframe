@@ -37,6 +37,15 @@ Item {
     // changed signal covers much more than its sources. These notify only
     // when the source itself changes.
     readonly property url playerSource: video.playbackSource
+    onPlayerSourceChanged: {
+        if (!loadingEditState && editStateInitialized && loaded) {
+            player.resumeAfterReload = playing;
+            if (head > 0)
+                heldPosition = Math.round(head * 1000);
+        } else {
+            player.resumeAfterReload = false;
+        }
+    }
     readonly property url cameraPlayerSource: video.cameraSource
     readonly property bool editable: loaded && !video.busy && !loadingEditState
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
@@ -421,6 +430,7 @@ Item {
     MediaPlayer {
         id: player
         objectName: "videoPlayer"
+        property bool resumeAfterReload: false
         source: pane.playerSource
         videoOutput: output
         audioOutput: AudioOutput {
@@ -430,8 +440,23 @@ Item {
         // shows that frame until playback starts.
         onMediaStatusChanged: {
             if (mediaStatus === MediaPlayer.LoadedMedia && playbackState === MediaPlayer.StoppedState) {
-                pause();
-                position = Math.max(0, pane.heldPosition);
+                const target = Math.max(0, pane.heldPosition);
+                if (resumeAfterReload) {
+                    resumeAfterReload = false;
+                    position = target;
+                    play();
+                } else {
+                    pause();
+                    // Qt 6 FFmpeg backend can leave VideoOutput blank if position
+                    // stays at 0 across a source swap (e.g. dual-audio proxy load);
+                    // nudging ensures the paused frame decodes immediately.
+                    position = target > 0 ? target : 1;
+                    if (target === 0)
+                        Qt.callLater(function() {
+                            if (player.playbackState === MediaPlayer.PausedState && pane.heldPosition <= 0)
+                                player.position = 0;
+                        });
+                }
             }
         }
         onPositionChanged: function() {
@@ -1057,17 +1082,40 @@ Item {
                     onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia) position = player.position
                 }
                 Item {
+                    id: cameraSourceItem
                     anchors.fill: parent
-                    transform: Scale {
-                        origin.x: cameraOverlay.width / 2
-                        xScale: video.cameraLayout.mirror ? -1 : 1
-                    }
+                    visible: cameraOverlay.shape === "rect"
+                    layer.enabled: cameraOverlay.shape !== "rect"
+                    layer.smooth: true
                     VideoOutput {
                         id: cameraOutput
                         anchors.fill: parent
                         fillMode: (cameraOverlay.shape === "circle" || cameraOverlay.shape === "squircle")
                             ? VideoOutput.PreserveAspectCrop : VideoOutput.Stretch
+                        transform: Scale {
+                            origin.x: cameraOutput.width / 2
+                            xScale: video.cameraLayout.mirror ? -1 : 1
+                        }
                     }
+                }
+                Item {
+                    id: cameraMaskItem
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: cameraOverlay.shape !== "rect"
+                    layer.smooth: true
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: cameraOverlay.cornerRadius
+                        color: "white"
+                    }
+                }
+                MultiEffect {
+                    anchors.fill: parent
+                    visible: cameraOverlay.shape !== "rect"
+                    source: cameraSourceItem
+                    maskEnabled: true
+                    maskSource: cameraMaskItem
                 }
                 Connections {
                     target: player
@@ -1388,7 +1436,7 @@ Item {
                 onClicked: pane.tool === "crop" ? pane.tool = "select" : pane.useTool("crop")
             }
             StudioButton {
-                text: "Zoom"; glyph: "spark"; selected: pane.tool === "zoom"; quiet: !selected
+                text: "Zoom"; glyph: "zoom"; selected: pane.tool === "zoom"; quiet: !selected
                 implicitHeight: 36; enabled: pane.editable
                 hint: "Drag a focus area to smoothly zoom in and out · Z · I/O sets timing"
                 onClicked: pane.tool === "zoom" ? pane.tool = "select" : pane.useTool("zoom")
@@ -1398,10 +1446,15 @@ Item {
                 text: "Suggest zooms"; glyph: "spark"; quiet: true
                 implicitHeight: 36; enabled: pane.editable
                 hint: "Propose editable zoom regions from recorded pointer activity (Ctrl+Z undoes all)"
-                onClicked: { pane.pause(); video.suggestZooms(); }
+                onClicked: {
+                    pane.pause();
+                    const count = video.suggestZooms();
+                    if (count > 0 && pane.markSelected && !pane.shows(pane.selectedMark.start, pane.selectedMark.end))
+                        pane.seek(pane.selectedMark.start);
+                }
             }
             StudioButton {
-                text: "Spotlight"; glyph: "box"; selected: pane.tool === "spotlight"; quiet: !selected
+                text: "Spotlight"; glyph: "spotlight"; selected: pane.tool === "spotlight"; quiet: !selected
                 implicitHeight: 36; enabled: pane.editable
                 hint: "Drag an area to keep bright while dimming the rest · S"
                 onClicked: pane.tool === "spotlight" ? pane.tool = "select" : pane.useTool("spotlight")
@@ -1463,6 +1516,8 @@ Item {
                 Layout.fillWidth: true
                 text: ({
                         crop: "Drag to crop the whole clip. Move the frame or adjust its handles. Press V to preview; Reset crop restores the full frame.",
+                        zoom: "Drag over what to focus on. Press I and O to adjust timing; press V to preview the smooth zoom.",
+                        spotlight: "Drag over what to keep bright while dimming the rest. Press I and O to adjust timing.",
                         blur: "Drag over what to blur. It stays blurred for the whole clip; I and O change that. Use Redact for anything private.",
                         redact: "Drag over what to cover. It is covered for the whole clip; I and O change that.",
                         arrow: "Drag from the tail to the tip. It shows from here to the end of the clip.",
