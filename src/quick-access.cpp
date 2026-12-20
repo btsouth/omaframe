@@ -259,6 +259,7 @@ bool QuickAccessController::show(const Studio::Snapshot &snapshot) {
   m_privacyPending = false;
   m_hovered = false;
   m_dragging = false;
+  m_draggedRuntimeFile = false;
   m_statusNote.clear();
 
   if (m_engine) {
@@ -292,7 +293,14 @@ void QuickAccessController::dismiss() {
   m_pngBytes.clear();
   m_preview = {};
   m_snapshot = {};
-  cleanupOwnedRuntimeFile();
+  if (m_draggedRuntimeFile) {
+    // Keep the dragged runtime file under the bounded cache policy so
+    // deferred URI-only drop targets can still open it after card dismiss.
+    m_ownedRuntimeFile.clear();
+    m_draggedRuntimeFile = false;
+  } else {
+    cleanupOwnedRuntimeFile();
+  }
   if (m_window)
     m_window->hide();
   if (wasActive) {
@@ -371,7 +379,13 @@ void QuickAccessController::commitPublished(const Studio::Snapshot &candidate,
                                             const QString &newFilePath,
                                             bool isPrivacyUpdate,
                                             const QString &successNote) {
+  const bool hadTextRead = m_snapshot.textRead;
+  const QVector<QRectF> latestSecrets = m_snapshot.secrets;
   m_snapshot = candidate;
+  if (hadTextRead && !candidate.textRead) {
+    m_snapshot.textRead = true;
+    m_snapshot.secrets = latestSecrets;
+  }
   m_snapshot.filePath = newFilePath;
   m_pngBytes = png;
   m_preview = preview;
@@ -379,15 +393,23 @@ void QuickAccessController::commitPublished(const Studio::Snapshot &candidate,
   m_privacyPending = false;
   m_statusNote = successNote;
   if (!m_snapshot.saved) {
-    if (!m_ownedRuntimeFile.isEmpty() && m_ownedRuntimeFile != newFilePath)
+    if (!m_ownedRuntimeFile.isEmpty() && m_ownedRuntimeFile != newFilePath &&
+        (isPrivacyUpdate || !m_draggedRuntimeFile))
       QFile::remove(m_ownedRuntimeFile);
     m_ownedRuntimeFile = newFilePath;
+    m_draggedRuntimeFile = false;
   }
   if (isPrivacyUpdate)
     Studio::purgeRuntimeCopyPngs(m_snapshot.saved ? QString() : newFilePath);
   if (m_store && !m_preview.isNull()) {
     m_store->put("quickcard", m_preview);
     ++m_revision;
+  }
+  if (m_syncDraftHandler && !m_syncDraftHandler(m_snapshot)) {
+    if (isPrivacyUpdate)
+      m_statusNote = m_statusNote.isEmpty()
+                         ? "Redacted copy saved, but editable draft could not be updated."
+                         : m_statusNote + " Editable draft could not be updated.";
   }
   emit snapshotUpdated(m_snapshot);
   updateTimer();
@@ -659,8 +681,11 @@ void QuickAccessController::startDrag(QQuickItem *sourceItem) {
   emit changed();
 
   auto *mime = new QMimeData;
-  if (!m_snapshot.filePath.isEmpty() && QFileInfo::exists(m_snapshot.filePath))
+  if (!m_snapshot.filePath.isEmpty() && QFileInfo::exists(m_snapshot.filePath)) {
     mime->setUrls({QUrl::fromLocalFile(m_snapshot.filePath)});
+    if (!m_snapshot.saved && m_snapshot.filePath == m_ownedRuntimeFile)
+      m_draggedRuntimeFile = true;
+  }
   mime->setData("image/png", m_pngBytes);
 
   auto *drag = new QDrag(sourceItem);

@@ -218,6 +218,7 @@ ApplicationWindow {
             markCanvas.cancelText();
             root.editing = false;
             root.videoMode = false;
+            root.recordingReview = false;
             root.tool = "select";
             if (root.historyMode && studio.hasImage) {
                 root.historyMode = false;

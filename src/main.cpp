@@ -929,11 +929,19 @@ int main(int argc, char **argv) {
                    [&](const Studio::Snapshot &snap, bool withFinish) {
                      studio.pinSnapshot(snap, withFinish);
                    });
-  QObject::connect(&quickCard, &QuickAccessController::snapshotUpdated, &app,
-                   [&](const Studio::Snapshot &snap) {
-                     studio.syncSnapshotDraft(snap);
-                     history.refresh();
-                   });
+  quickCard.setSyncDraftHandler([&](const Studio::Snapshot &snap) {
+    const bool ok = studio.syncSnapshotDraft(snap);
+    if (ok)
+      history.refresh();
+    return ok;
+  });
+  QObject::connect(&studio, &Studio::sourceChanged, &app, [&] {
+    if (studio.hasImage()) {
+      quickRecordingReview = false;
+      if (quickCard.active())
+        quickCard.dismiss();
+    }
+  });
   // A finished screenshot's notification opens it in the editor again when
   // clicked, as it was: its marks and finish still editable, not the flat
   // PNG. Omaframe waits for that while the notification is up, at most a
@@ -1086,9 +1094,11 @@ int main(int argc, char **argv) {
                        if (cmd != "open" && cmd != "clipboard" &&
                            cmd != "review" && cmd != "video-draft")
                          window->setProperty("videoMode", false);
-                       window->setProperty("recordingReview", false);
+                       if (cmd != "open" && cmd != "clipboard")
+                         window->setProperty("recordingReview", false);
                      }
-                     if (!(cmd == "capture" && seconds > 0))
+                     if (!(cmd == "capture" && seconds > 0) &&
+                         cmd != "open" && cmd != "clipboard")
                        quickRecordingReview = false;
                      if (cmd == "quit" &&
                          (pins.count() || pendingNotices || quickCard.active())) {

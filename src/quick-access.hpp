@@ -46,6 +46,10 @@ public:
       std::function<bool(const QByteArray &, QString &)> handler) {
     m_copyHandler = std::move(handler);
   }
+  void setSyncDraftHandler(
+      std::function<bool(const Studio::Snapshot &)> handler) {
+    m_syncDraftHandler = std::move(handler);
+  }
 
   bool active() const { return m_active; }
   bool busy() const { return m_busy; }
@@ -106,6 +110,7 @@ private:
   QQuickWindow *m_window = nullptr;
   std::function<bool(const Studio::Snapshot &)> m_editHandler;
   std::function<bool(const QByteArray &, QString &)> m_copyHandler;
+  std::function<bool(const Studio::Snapshot &)> m_syncDraftHandler;
   Studio::Snapshot m_snapshot;
   QByteArray m_pngBytes;
   QImage m_preview;
@@ -123,4 +128,5 @@ private:
   bool m_privacyPending = false;
   bool m_hovered = false;
   bool m_dragging = false;
+  bool m_draggedRuntimeFile = false;
 };

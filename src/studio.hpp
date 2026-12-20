@@ -211,8 +211,9 @@ public:
    *  finish chooser. False while another capture is under way. */
   bool reopen(const Snapshot &snapshot);
   /** Updates the persisted draft JSON for a finished snapshot when modified
-   *  outside the main editor (e.g. Finish Card style switch or Hide secrets). */
-  void syncSnapshotDraft(const Snapshot &snapshot);
+   *  outside the main editor (e.g. Finish Card style switch or Hide secrets).
+   *  Returns false if a draft exists on disk and could not be updated. */
+  bool syncSnapshotDraft(const Snapshot &snapshot);
   /** Pins an already-captured snapshot using the same off-GUI worker, crop
    *  geometry, 80 MP guard, and fractional display scale as Studio::pin(). */
   void pinSnapshot(const Snapshot &snapshot, bool withFinish);

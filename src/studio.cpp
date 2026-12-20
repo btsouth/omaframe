@@ -1993,13 +1993,15 @@ Studio::Snapshot Studio::snapshot() const {
           m_textRead,
           m_draftId};
 }
-void Studio::syncSnapshotDraft(const Snapshot &snapshot) {
+bool Studio::syncSnapshotDraft(const Snapshot &snapshot) {
   if (snapshot.draftId.isEmpty())
-    return;
+    return true;
+  if (m_draftId == snapshot.draftId)
+    return false;
   const QString directory = draftsDirectory();
   const QString metaPath = directory + "/" + snapshot.draftId + ".json";
   if (!QFileInfo::exists(metaPath))
-    return;
+    return true;
   QJsonArray edits;
   for (const auto &edit : snapshot.edits)
     edits.append(Frame::editToJson(edit));
@@ -2016,11 +2018,13 @@ void Studio::syncSnapshotDraft(const Snapshot &snapshot) {
   const QByteArray serialized =
       QJsonDocument(document).toJson(QJsonDocument::Compact);
   QSaveFile file(metaPath);
-  if (file.open(QIODevice::WriteOnly) &&
-      file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
-      file.write(serialized) == serialized.size())
-    file.commit();
-  refreshDrafts();
+  const bool ok = file.open(QIODevice::WriteOnly) &&
+                  file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+                  file.write(serialized) == serialized.size() &&
+                  file.commit();
+  if (ok)
+    refreshDrafts();
+  return ok;
 }
 void Studio::pinSnapshot(const Snapshot &snapshot, bool withFinish) {
   if (snapshot.original.isNull())
