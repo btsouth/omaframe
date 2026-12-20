@@ -44,6 +44,10 @@ Version 0.12.0 can finish screenshots without the finish chooser
 Version 0.12.1 speeds up capture startup, editor rendering, export, History
 browsing, video filmstrip loading, scrolling capture and OCR
 ([release notes](docs/release-notes-0.12.1.md)).
+Version 0.13.0 adds framed video with a visual Frame panel, animated zoom
+regions with smart zoom suggestions, live per-stream recording mute, separate
+audio track mixing, a floating Finish Card, Desktop wallpaper finish, and
+Export for AI (AREC 1.4) bundles ([release notes](docs/release-notes-0.13.0.md)).
 
 ## Take a screenshot
 
