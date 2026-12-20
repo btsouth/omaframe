@@ -149,6 +149,7 @@ Window {
                 objectName: "liveMicMeter"
                 width: parent.width
                 channel: audioLevels.microphone
+                showIcon: true
                 toggleable: Boolean(recorder.liveMicAvailable)
                 muted: Boolean(recorder.liveMicMuted)
                 onToggled: recorder.toggleLiveMicMuted()
@@ -158,6 +159,7 @@ Window {
                 width: parent.width
                 label: "Computer sound"
                 channel: audioLevels.sound
+                showIcon: true
                 toggleable: Boolean(recorder.liveSoundAvailable)
                 muted: Boolean(recorder.liveSoundMuted)
                 onToggled: recorder.toggleLiveSoundMuted()

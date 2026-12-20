@@ -9,6 +9,7 @@ Item {
     property bool railOnly: false
     property bool muted: false
     property bool toggleable: false
+    property bool showIcon: false
     signal toggled()
     readonly property string status: muted ? "Muted"
         : channel.clip ? "Clip risk"
@@ -50,9 +51,12 @@ Item {
             Layout.fillWidth: true
             spacing: 5
             Glyph {
-                visible: meter.toggleable && !meter.railOnly && !meter.detailed
-                name: meter.muted ? "mute" : (meter.label === "Microphone" ? "mic" : "volume")
-                ink: meter.muted ? theme.urgent : theme.accent
+                visible: (meter.showIcon || meter.toggleable) && !meter.railOnly && !meter.detailed
+                name: meter.label === "Microphone"
+                    ? (meter.muted ? "mic-off" : "mic")
+                    : (meter.muted ? "mute" : "volume")
+                ink: !meter.toggleable ? theme.faint : meter.muted ? theme.urgent : theme.accent
+                opacity: meter.toggleable ? 1 : 0.6
                 Layout.preferredWidth: 12
                 Layout.preferredHeight: 12
             }
@@ -61,7 +65,7 @@ Item {
                 text: meter.label === "Microphone" ? "Mic" : "Sound"
                 color: meter.muted ? theme.urgent : theme.muted
                 font.family: theme.fontFamily; font.pixelSize: 11
-                Layout.preferredWidth: meter.toggleable ? 34 : 36
+                Layout.preferredWidth: 36
             }
             Rectangle {
                 Layout.fillWidth: true
@@ -87,7 +91,7 @@ Item {
             }
             Text {
                 text: meter.status
-                Layout.preferredWidth: meter.toggleable ? 68 : 82
+                Layout.preferredWidth: (meter.showIcon || meter.toggleable) ? 62 : 82
                 visible: !meter.railOnly
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
