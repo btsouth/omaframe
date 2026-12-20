@@ -209,7 +209,7 @@ Canvas {
             c.rect(3, 4, 18, 12);
             line(12, 16, 12, 20);
             line(8, 20, 16, 20);
-        } else if (name === "mic") {
+        } else if (name === "mic" || name === "mic-off") {
             c.moveTo(9, 6);
             c.arc(12, 6, 3, Math.PI, 0);
             c.lineTo(15, 12);
@@ -219,6 +219,8 @@ Canvas {
             c.quadraticCurveTo(6, 17.5, 12, 17.5);
             c.quadraticCurveTo(18, 17.5, 18, 12);
             line(12, 17.5, 12, 21);
+            if (name === "mic-off")
+                line(4, 4, 20, 20);
         } else if (name === "settings") {
             c.moveTo(15, 12);
             c.arc(12, 12, 3, 0, Math.PI * 2);
