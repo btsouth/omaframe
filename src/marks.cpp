@@ -96,6 +96,8 @@ static QVariantMap factoryToolStyle(const QString &type) {
   if (type == "blur") return {{"size", 1.}};
   if (type == "highlight")
     return {{"color", "#eab841"}, {"opacity", 95. / 255.}};
+  if (type == "spotlight")
+    return {{"opacity", 0.58}};
   if (type == "step")
     return {{"color", "#e75439"}, {"numberColor", "#ffffff"}, {"size", 1.}};
   if (!QStringList{"arrow", "line", "box", "ellipse", "pen"}.contains(type))
@@ -103,7 +105,11 @@ static QVariantMap factoryToolStyle(const QString &type) {
   QVariantMap fields{{"color", "#e75439"}, {"size", 1.}};
   if (type == "arrow" || type == "line" || type == "pen")
     fields["outline"] = false;
-  if (type == "arrow") fields["arrowHead"] = "open";
+  if (type == "arrow") {
+    fields["arrowHead"] = "open";
+    fields["curve"] = 0.0;
+    fields["doubleHead"] = false;
+  }
   if (type == "box" || type == "ellipse") {
     fields["filled"] = false;
     fields["background"] = "#e75439";
@@ -123,11 +129,13 @@ static std::optional<QVariantMap> validToolFields(const QString &type,
       const QColor color(it.value().toString());
       if (!color.isValid()) return std::nullopt;
       fields[key] = color.name();
-    } else if (key == "size" || key == "opacity") {
+    } else if (key == "size" || key == "opacity" || key == "curve") {
       bool valid = false;
       const double value = it.value().toDouble(&valid);
       if (!valid || !std::isfinite(value) ||
-          (key == "size" ? value < .5 || value > 8 : value < 0 || value > 1))
+          (key == "size" ? value < .5 || value > 8
+           : key == "curve" ? value < -0.6 || value > 0.6
+                            : value < 0 || value > 1))
         return std::nullopt;
       fields[key] = value;
     } else if (key == "arrowHead") {
@@ -152,6 +160,8 @@ static void applyToolFields(Frame::Edit &edit, const QVariantMap &fields) {
   if (fields.contains("outline")) edit.outline = fields["outline"].toBool();
   if (fields.contains("filled")) edit.filled = fields["filled"].toBool();
   if (fields.contains("arrowHead")) edit.arrowHead = fields["arrowHead"].toString();
+  if (fields.contains("curve")) edit.curve = fields["curve"].toDouble();
+  if (fields.contains("doubleHead")) edit.doubleHead = fields["doubleHead"].toBool();
 }
 QVariantMap MarkDocument::defaultToolStyle(const QString &type) const {
   auto fields = factoryToolStyle(type);
@@ -165,7 +175,8 @@ QVariantMap MarkDocument::defaultToolStyle(const QString &type) const {
 }
 QVariantMap MarkDocument::toolDefaults() const {
   QVariantMap defaults;
-  for (const auto *type : {"arrow", "line", "box", "ellipse", "pen", "step", "highlight", "blur"})
+  for (const auto *type : {"arrow", "line", "box", "ellipse", "pen", "step",
+                           "highlight", "spotlight", "blur"})
     defaults[type] = defaultToolStyle(type);
   return defaults;
 }
@@ -262,7 +273,10 @@ void MarkDocument::timeNewMark(Frame::Edit &edit) const {
   // A mark drawn on the last frame still lasts the shortest allowed time.
   const bool hides = edit.type == "blur" || edit.type == "redact";
   edit.start = hides ? 0. : std::clamp(m_playhead, 0., std::max(0., m_duration - 0.1));
-  edit.end = m_duration;
+  if (edit.type == "zoom")
+    edit.end = std::min(m_duration, edit.start + 2.5);
+  else
+    edit.end = m_duration;
 }
 bool MarkDocument::showing(const Frame::Edit &edit) const {
   if (m_duration <= 0)
@@ -295,6 +309,7 @@ QVariantList MarkDocument::annotations() const {
                             {"background", edit.background.name(QColor::HexArgb)},
                             {"backgroundOpacity", edit.backgroundOpacity},
                             {"outline", edit.outline}, {"arrowHead", edit.arrowHead},
+                            {"curve", edit.curve}, {"doubleHead", edit.doubleHead},
                             {"filled", edit.filled}, {"opacity", edit.opacity},
                             {"numberColor", edit.numberColor.name(QColor::HexArgb)},
                             {"textBoxWidth", edit.textBox.width()},
@@ -362,7 +377,7 @@ void MarkDocument::edit(const QString &type, double x1, double y1,
   if (locked())
     return;
   if (!QStringList{"crop", "arrow", "line", "box", "ellipse", "highlight",
-                   "redact", "blur", "text", "step"}.contains(type))
+                   "spotlight", "zoom", "redact", "blur", "text", "step"}.contains(type))
     return;
   QPointF a(std::clamp(x1, 0., 1.), std::clamp(y1, 0., 1.)),
       b(std::clamp(x2, 0., 1.), std::clamp(y2, 0., 1.));
@@ -576,6 +591,7 @@ QVariantMap MarkDocument::selectedAnnotation() const {
           {"background", edit.background.name()},
           {"backgroundOpacity", edit.backgroundOpacity},
           {"outline", edit.outline}, {"arrowHead", edit.arrowHead},
+          {"curve", edit.curve}, {"doubleHead", edit.doubleHead},
           {"filled", edit.filled}, {"opacity", edit.opacity},
           {"numberColor", edit.numberColor.name()},
           {"x1", (edit.from.x() - crop.x()) / crop.width()},
@@ -618,13 +634,35 @@ int MarkDocument::hitIndex(double x, double y, bool edgesOnly) const {
         hit = QLineF(point, first + segment * t).length() <= tolerance;
       }
     } else if (edit.type == "line" || edit.type == "arrow") {
-      const QPointF ab = b - a;
-      const double length2 = QPointF::dotProduct(ab, ab);
-      const double t = length2 > 0
-                           ? std::clamp(QPointF::dotProduct(point - a, ab) /
-                                            length2, 0., 1.)
-                           : 0.;
-      hit = QLineF(point, a + ab * t).length() <= tolerance;
+      if (edit.type == "arrow" && std::abs(edit.curve) > 0.005) {
+        const QPointF delta = b - a;
+        const QPointF ctrl =
+            (a + b) * 0.5 + QPointF(-delta.y(), delta.x()) * edit.curve;
+        constexpr int steps = 12;
+        QPointF prev = a;
+        for (int s = 1; s <= steps && !hit; ++s) {
+          const double u = double(s) / steps;
+          const double inv = 1.0 - u;
+          const QPointF cur =
+              inv * inv * a + 2.0 * inv * u * ctrl + u * u * b;
+          const QPointF seg = cur - prev;
+          const double len2 = QPointF::dotProduct(seg, seg);
+          const double t =
+              len2 > 0 ? std::clamp(QPointF::dotProduct(point - prev, seg) / len2,
+                                    0., 1.)
+                       : 0.;
+          hit = QLineF(point, prev + seg * t).length() <= tolerance;
+          prev = cur;
+        }
+      } else {
+        const QPointF ab = b - a;
+        const double length2 = QPointF::dotProduct(ab, ab);
+        const double t = length2 > 0
+                             ? std::clamp(QPointF::dotProduct(point - a, ab) /
+                                              length2, 0., 1.)
+                             : 0.;
+        hit = QLineF(point, a + ab * t).length() <= tolerance;
+      }
     } else if (edit.type == "step" || edit.type == "text") {
       const QRectF bounds = Frame::annotationBounds(edit, m_base);
       const QRectF visible((bounds.x() - crop.x()) / crop.width(),

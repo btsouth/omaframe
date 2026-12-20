@@ -258,6 +258,17 @@ QRectF annotationBounds(const Edit &edit, const QImage &source) {
       bottom = std::max(bottom, point.y());
     }
     return QRectF(QPointF(left, top), QPointF(right, bottom)).normalized();
+  } else if (edit.type == "arrow" && std::abs(edit.curve) > 0.005) {
+    const QPointF endPt(edit.to.x() * source.width(),
+                        edit.to.y() * source.height());
+    const QPointF delta = endPt - anchor;
+    const QPointF mid = (anchor + endPt) * 0.5;
+    const QPointF ctrl = mid + QPointF(-delta.y(), delta.x()) * edit.curve;
+    const double minX = std::min({anchor.x(), endPt.x(), ctrl.x()});
+    const double maxX = std::max({anchor.x(), endPt.x(), ctrl.x()});
+    const double minY = std::min({anchor.y(), endPt.y(), ctrl.y()});
+    const double maxY = std::max({anchor.y(), endPt.y(), ctrl.y()});
+    pixels = QRectF(QPointF(minX, minY), QPointF(maxX, maxY)).normalized();
   } else {
     pixels = QRectF(anchor,
                     QPointF(edit.to.x() * source.width(),
@@ -295,13 +306,41 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
   }
   img.setDevicePixelRatio(1);
   QVector<const Edit *> steps;
-  for (const Edit &edit : edits)
+  QVector<const Edit *> spotlights;
+  for (const Edit &edit : edits) {
     if (edit.type == "step") steps.append(&edit);
+    else if (edit.type == "spotlight") spotlights.append(&edit);
+  }
   std::stable_sort(steps.begin(), steps.end(), [](const Edit *a, const Edit *b) {
     return a->stepOrder < b->stepOrder;
   });
+  if (!spotlights.isEmpty()) {
+    QPainter sp(&img);
+    sp.setRenderHint(QPainter::Antialiasing);
+    QPainterPath veil;
+    veil.addRect(QRectF(QPointF(0, 0), QSizeF(img.size())));
+    QPainterPath holes;
+    double dimAlpha = 0.58;
+    for (const Edit *spot : spotlights) {
+      dimAlpha = std::clamp(spot->opacity > 0 ? spot->opacity : 0.58, 0.15, 0.88);
+      const QRectF area =
+          QRectF(QPointF(spot->from.x() * img.width(), spot->from.y() * img.height()),
+                 QPointF(spot->to.x() * img.width(), spot->to.y() * img.height()))
+              .normalized();
+      const double rad = std::clamp(std::min(area.width(), area.height()) * 0.08, 4.0, 22.0);
+      QPainterPath hole;
+      hole.addRoundedRect(area, rad, rad);
+      holes = holes.united(hole);
+    }
+    sp.setPen(Qt::NoPen);
+    sp.setBrush(QColor(8, 12, 18, qRound(dimAlpha * 255.0)));
+    sp.drawPath(veil.subtracted(holes));
+    sp.setBrush(Qt::NoBrush);
+    sp.setPen(QPen(QColor(255, 255, 255, 130), std::max(1.5, annotationUnit(img) * 0.6)));
+    sp.drawPath(holes);
+  }
   for (const Edit &edit : edits) {
-    if (edit.type == "crop")
+    if (edit.type == "crop" || edit.type == "spotlight" || edit.type == "zoom")
       continue;
     QRect r = pixelRect(img.size(), edit.from, edit.to);
     if (edit.type == "blur" && r.width() > 1 && r.height() > 1) {
@@ -417,18 +456,51 @@ QImage applyEdits(const QImage &source, const QVector<Edit> &edits,
                     edit.points[i].y() * img.height());
       stroke(path);
     } else if (edit.type == "arrow") {
-      const double angle = std::atan2(b.y() - a.y(), b.x() - a.x());
       const double head = unit * 5 * markSize;
-      const QPointF left = b - QPointF(std::cos(angle - 0.55), std::sin(angle - 0.55)) * head;
-      const QPointF right = b - QPointF(std::cos(angle + 0.55), std::sin(angle + 0.55)) * head;
       const bool filled = edit.arrowHead == "filled";
+      const bool curved = std::abs(edit.curve) > 0.005;
+      const QPointF delta = b - a;
+      const QPointF ctrl =
+          (a + b) * 0.5 + QPointF(-delta.y(), delta.x()) * edit.curve;
+      const double endAngle =
+          curved ? std::atan2(b.y() - ctrl.y(), b.x() - ctrl.x())
+                 : std::atan2(b.y() - a.y(), b.x() - a.x());
+      const QPointF endLeft =
+          b - QPointF(std::cos(endAngle - 0.55), std::sin(endAngle - 0.55)) * head;
+      const QPointF endRight =
+          b - QPointF(std::cos(endAngle + 0.55), std::sin(endAngle + 0.55)) * head;
+      const QPointF shaftEnd = filled ? (endLeft + endRight) * 0.5 : b;
+      QPointF shaftStart = a;
+      QPointF startLeft, startRight;
+      if (edit.doubleHead) {
+        const double startAngle =
+            curved ? std::atan2(a.y() - ctrl.y(), a.x() - ctrl.x())
+                   : std::atan2(a.y() - b.y(), a.x() - b.x());
+        startLeft =
+            a - QPointF(std::cos(startAngle - 0.55), std::sin(startAngle - 0.55)) * head;
+        startRight =
+            a - QPointF(std::cos(startAngle + 0.55), std::sin(startAngle + 0.55)) * head;
+        if (filled)
+          shaftStart = (startLeft + startRight) * 0.5;
+      }
       QPainterPath path;
-      path.moveTo(a);
-      path.lineTo(filled ? (left + right) / 2 : b);
-      path.moveTo(left);
+      path.moveTo(shaftStart);
+      if (curved)
+        path.quadTo(ctrl, shaftEnd);
+      else
+        path.lineTo(shaftEnd);
+      path.moveTo(endLeft);
       path.lineTo(b);
-      path.lineTo(right);
-      if (filled) path.closeSubpath();
+      path.lineTo(endRight);
+      if (filled)
+        path.closeSubpath();
+      if (edit.doubleHead) {
+        path.moveTo(startLeft);
+        path.lineTo(a);
+        path.lineTo(startRight);
+        if (filled)
+          path.closeSubpath();
+      }
       stroke(path, filled);
     } else if (edit.type == "step") {
       const int step = steps.indexOf(&edit) + 1;

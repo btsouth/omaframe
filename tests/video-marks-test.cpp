@@ -894,6 +894,48 @@ private slots:
     QVERIFY(redacted(img, 40, 40));
     QVERIFY(white(img, 240, 180));
   }
+  void zoomRegionAndSpotlightExportCleanlyWithSourceLockedRedaction() {
+    Video video;
+    video.setOutputDirectory(QUrl::fromLocalFile(temp.filePath("zoom-out")));
+    video.open(QUrl::fromLocalFile(plain));
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 12000);
+
+    // Redact the top-left quadrant in source space, then zoom right into it.
+    video.marks()->edit("redact", 0.0, 0.0, 0.5, 0.5);
+    video.marks()->setSelectedTimes(0, 3);
+    video.marks()->setPlayhead(0.5);
+    video.marks()->edit("zoom", 0.0, 0.0, 0.5, 0.5);
+    video.marks()->setSelectedTimes(0.5, 2.0);
+    video.marks()->edit("spotlight", 0.0, 0.0, 0.5, 0.5);
+    video.marks()->setSelectedTimes(0.0, 0.4);
+
+    // Shared C++ zoom evaluator smoothly ramps in and returns to full frame.
+    QCOMPARE(video.zoomViewportAt(0.1), QRectF(0, 0, 1, 1));
+    const QRectF zoomed = video.zoomViewportAt(1.25);
+    QVERIFY2(zoomed.width() <= 0.51 && zoomed.height() <= 0.51,
+             qPrintable(QString("%1x%2").arg(zoomed.width()).arg(zoomed.height())));
+    QCOMPARE(video.zoomViewportAt(2.5), QRectF(0, 0, 1, 1));
+
+    video.exportClip(0, 2.5, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!video.busy(), 25000);
+    QVERIFY2(!video.savedPath().isEmpty(), qPrintable(video.status()));
+
+    // At t=0.2 (unzoomed, spotlight on top-left): bottom-right is dimmed, not bright white.
+    const QImage early = frameAt(video.savedPath(), 0.2, {320, 240});
+    QVERIFY(!early.isNull());
+    QVERIFY(early.pixelColor(280, 210).red() < 180);
+
+    // At t=1.25 (zoomed 2x into top-left redacted quadrant): almost the entire frame is redacted!
+    const QImage mid = frameAt(video.savedPath(), 1.25, {320, 240});
+    QVERIFY(!mid.isNull());
+    QVERIFY(redacted(mid, 160, 120));
+    QVERIFY(redacted(mid, 260, 200));
+
+    // At t=2.3 (zoomed back out): bottom-right is bright white again.
+    const QImage late = frameAt(video.savedPath(), 2.3, {320, 240});
+    QVERIFY(!late.isNull());
+    QVERIFY(white(late, 260, 200));
+  }
 };
 
 QTEST_MAIN(VideoMarksTest)

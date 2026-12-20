@@ -390,6 +390,34 @@ private slots:
     QVERIFY2(themeCorner.blue() > themeCorner.green() && themeCorner.blue() > themeCorner.red(),
              qPrintable(themeCorner.name()));
   }
+  void curvedDoubleArrowAndSpotlightRenderCleanly() {
+    QImage source(400, 300, QImage::Format_ARGB32_Premultiplied);
+    source.fill(Qt::white);
+
+    // Curved double-headed arrow arches away from the straight midpoint.
+    Frame::Edit curved{"arrow", {0.2, 0.5}, {0.8, 0.5}};
+    curved.color = QColor("#e75439");
+    curved.size = 2.0;
+    curved.curve = 0.35;
+    curved.doubleHead = true;
+    const QImage arrowed = Frame::applyEdits(source, {curved});
+    // Straight midpoint (200, 150) stays white while arched midpoint below/above is painted.
+    QCOMPARE(arrowed.pixelColor(200, 150), QColor(Qt::white));
+    int coloredOnArch = 0;
+    for (int y = 160; y < 235; ++y)
+      if (arrowed.pixelColor(200, y) != QColor(Qt::white))
+        ++coloredOnArch;
+    QVERIFY(coloredOnArch > 3);
+
+    // Spotlight keeps its inner box bright white and dims everything outside.
+    Frame::Edit spot{"spotlight", {0.3, 0.3}, {0.7, 0.7}};
+    spot.opacity = 0.6;
+    const QImage lit = Frame::applyEdits(source, {spot});
+    QCOMPARE(lit.pixelColor(200, 150), QColor(Qt::white));
+    const QColor dimmed = lit.pixelColor(20, 20);
+    QVERIFY2(dimmed.red() < 150 && dimmed.green() < 150 && dimmed.blue() < 150,
+             qPrintable(dimmed.name()));
+  }
 };
 QTEST_MAIN(RendererTest)
 #include "renderer-test.moc"

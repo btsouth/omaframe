@@ -41,6 +41,8 @@ struct Edit {
   QSizeF textBox = {0, 0};
   bool outline = false;
   QString arrowHead = "open";
+  double curve = 0.0;
+  bool doubleHead = false;
   bool filled = false;
   double opacity = 95. / 255.;
   QColor numberColor = Qt::white;

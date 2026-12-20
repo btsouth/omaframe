@@ -159,7 +159,8 @@ ApplicationWindow {
         { key: "select", label: "Select", shortcut: "V" }, { key: "crop", label: "Crop", shortcut: "C" },
         { key: "arrow", label: "Arrow", shortcut: "A" }, { key: "line", label: "Line", shortcut: "L" },
         { key: "box", label: "Box", shortcut: "B" }, { key: "ellipse", label: "Oval", shortcut: "O" },
-        { key: "highlight", label: "Highlight", shortcut: "H" }, { key: "redact", label: "Redact", shortcut: "R" },
+        { key: "highlight", label: "Highlight", shortcut: "H" }, { key: "spotlight", label: "Spotlight", shortcut: "S" },
+        { key: "redact", label: "Redact", shortcut: "R" },
         { key: "blur", label: "Blur", shortcut: "G" }, { key: "pen", label: "Pen", shortcut: "P" },
         { key: "step", label: "Steps", shortcut: "N" }, { key: "text", label: "Text", shortcut: "T" }
     ]
@@ -171,6 +172,7 @@ ApplicationWindow {
             box: "Drag to draw an outline box. Hold Shift for a square.",
             ellipse: "Drag to draw an oval. Hold Shift for a circle.",
             highlight: "Drag across text to snap-highlight lines (hold Alt for a free box), or Shift for a square.",
+            spotlight: "Drag over what should stand out; everything outside dims gently.",
             ocrRegion: "Drag over any text area to copy only that text.",
             redact: "Drag over private details. Their pixels are replaced in the saved image. Hold Shift for a square.",
             blur: "Drag to soften an area. Use Redact for anything private. Hold Shift for a square.",
